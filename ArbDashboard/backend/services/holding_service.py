@@ -1863,6 +1863,63 @@ class HoldingService:
                     time.sleep(0.3 * (attempt + 1))
         raise ValueError(f"新浪 {code} 实时价抓取失败(已重试{max_retry}次): {last_err}")
 
+    # ------------------------------------------------------------------
+    # [AI-2026-11-24 东哥定] 原油三只「盘口判据」专用 CL 三档取价（last/bid/ask）
+    # 与 sampler_service._sample_oil（分时曲线）同源同刻；专供 /api/funds/oil_rt_val。
+    # 🔴 盘口分母必须是 hrv(CL/MCL)，绝不能走 USO 篮子（口径差 0.76~0.87%）。
+    # ------------------------------------------------------------------
+    _CL_LEVELS_CACHE: dict = {}
+    _CL_LEVELS_LOCK = None
+
+    @classmethod
+    def _cl_levels_lock(cls):
+        if cls._CL_LEVELS_LOCK is None:
+            import threading
+            cls._CL_LEVELS_LOCK = threading.Lock()
+        return cls._CL_LEVELS_LOCK
+
+    @staticmethod
+    def fetch_cl_quote_levels(contract: str, ttl_s: float = 2.0, max_retry: int = 3):
+        """一次新浪 hf_CL{contract} 取回 (last, bid, ask, quote_time)。
+
+        ttl_s=2 仅为合并同一轮内 safe/peg 两次调用；小于前端 5s 轮询，
+        不缓存跨轮旧价。失败不写缓存、照常抛错（宁缺毋假）。
+        """
+        import time as _t
+        now = _t.monotonic()
+        lock = HoldingService._cl_levels_lock()
+        with lock:
+            hit = HoldingService._CL_LEVELS_CACHE.get(contract)
+            if hit and now - hit[0] < ttl_s:
+                return hit[1]
+        import re
+        import urllib.request
+        code = "hf_CL" + contract
+        last_err = None
+        for attempt in range(max_retry):
+            try:
+                url = "https://hq.sinajs.cn/list=" + code
+                req = urllib.request.Request(
+                    url, headers={"Referer": "https://finance.sina.com.cn",
+                                  "User-Agent": "Mozilla/5.0"})
+                raw = urllib.request.urlopen(req, timeout=8).read().decode("gbk", "ignore")
+                m = re.search(r'var hq_str_' + code + r'="(.*?)"', raw)
+                if not m:
+                    raise ValueError(f"新浪未匹配 {code}")
+                f = [x.strip() for x in m.group(1).split(",")]
+                last, bid, ask = float(f[0]), float(f[2]), float(f[3])
+                if not (1.0 < last < 1000.0 and 1.0 < bid < 1000.0 and 1.0 < ask < 1000.0):
+                    raise ValueError(f"新浪 {code} 三档价异常: {last}/{bid}/{ask}")
+                val = (last, bid, ask, HoldingService._sina_quote_time(f))
+                with lock:
+                    HoldingService._CL_LEVELS_CACHE[contract] = (_t.monotonic(), val)
+                return val
+            except Exception as e:
+                last_err = e
+                if attempt < max_retry - 1:
+                    _t.sleep(0.3 * (attempt + 1))
+        raise ValueError(f"新浪 {code} 三档抓取失败(已重试{max_retry}次): {last_err}")
+
     @staticmethod
     def _fetch_usdcny_realtime() -> float:
         """实时美元人民币（腾讯 fxUSDCNY，在岸价）。与静态估值 usd_cny_mid 同源（全 USD 简化）。"""
