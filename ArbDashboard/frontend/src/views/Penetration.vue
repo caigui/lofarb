@@ -23,67 +23,85 @@
     <div v-if="loading" class="pen-state">加载中...</div>
     <div v-else-if="error" class="pen-state error">{{ error }}</div>
 
-    <template v-else-if="rows.length > 0">
+    <div v-if="!isLatest" class="pen-banner">
+      <strong>{{ currentPeriod }} 是历史报告期</strong>：合约腿只有「当期快照」，与历史报告期没有对应关系，
+      所以历史期<strong>不做穿透</strong>、只列 ETF 层。要看合约请切到最新期
+      <a href="#" @click.prevent="switchPeriod(latestPeriod)">{{ latestPeriod }}</a>。
+    </div>
+
+    <template v-else-if="holdings.length > 0">
       <!-- 指标卡片 -->
       <div class="metrics-row">
         <div class="metric-card">
-          <div class="metric-value metric-blue">{{ fmt(summary.total_quarter) }}%</div>
+          <div class="metric-value metric-blue">{{ fmt(summary.etf_coverage_pct) }}%</div>
           <div class="metric-label">季报产品覆盖</div>
         </div>
         <div class="metric-card">
-          <div class="metric-value metric-orange">{{ fmt(summary.total_penetrated) }}%</div>
+          <div class="metric-value metric-orange">{{ fmt(summary.total_penetrated_pct) }}%</div>
           <div class="metric-label">已穿透至期货</div>
         </div>
         <div class="metric-card">
-          <div class="metric-value metric-green">{{ fmt(wtiTotal) }}%</div>
+          <div class="metric-value metric-green">{{ fmt(variety('WTI')) }}%</div>
           <div class="metric-label">WTI (CL) 敞口</div>
         </div>
         <div class="metric-card">
-          <div class="metric-value metric-purple">{{ fmt(brentTotal) }}%</div>
+          <div class="metric-value metric-purple">{{ fmt(variety('Brent')) }}%</div>
           <div class="metric-label">Brent (B) 敞口</div>
         </div>
       </div>
 
-      <!-- 穿透规则说明 -->
+      <!-- 穿透规则说明（数据来自 DB，不再手写） -->
       <div class="section">
-        <div class="section-title">穿透规则说明</div>
+        <div class="section-title">穿透规则说明（当期 · 来自 etf_contract_exposure）</div>
         <table>
           <thead>
             <tr>
-              <th>产品类型</th>
-              <th>代表基金</th>
-              <th>穿透方式</th>
-              <th>等效比例</th>
+              <th>底层 ETF/ETC</th>
+              <th>品种</th>
+              <th>名义敞口倍数</th>
+              <th>当期合约</th>
+              <th>结构</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(r, i) in ruleRows" :key="i">
-              <td>{{ r.type }}</td>
-              <td>{{ r.funds }}</td>
-              <td>{{ r.method }}</td>
-              <td><span class="badge" :class="r.badgeClass">{{ r.ratio }}</span></td>
+            <tr v-for="(r, i) in etfRules" :key="i">
+              <td><strong>{{ r.etf }}</strong></td>
+              <td>{{ r.variety }}</td>
+              <td>
+                <span class="badge" :class="r.futures_ratio >= 1 ? 'badge-wti' : 'badge-brent'">
+                  {{ fmt4(r.futures_ratio) }}
+                </span>
+              </td>
+              <td>
+                <code>{{ r.display_code || r.month }}</code>
+                <span v-if="r.month_label" class="ym-sub">（{{ r.month_label }}）</span>
+              </td>
+              <td class="cell-structure">{{ r.structure }}</td>
             </tr>
           </tbody>
         </table>
         <div class="explanation">
-          <strong>核心逻辑：</strong>穿透公式 = <code>季报权重 ÷ 季报合计 × 等效比例 × 合约内部比例</code><br>
-          TRS追踪公开指数可全额穿透（等效比例=1.0），定制OTC互换因无公开规则不计入穿透。
+          <strong>核心逻辑：</strong>
+          <code>某腿占基金净值% = 季报权重%(占净值) × 名义敞口倍数 × 该腿在 ETF 内占比</code><br>
+          🔴 分母是<strong>基金净值</strong>，不是「合同金额 + 资产」——把合同金额当资产加进分母，
+          敞口会被自己稀释（USO 曾因此算成 43.86%，真实 ≈105%）。<br>
+          名义敞口倍数 = 期货 + 互换的<strong>名义金额 ÷ 净资产</strong>；季报权重之外的部分是现金，天然不可穿透。
         </div>
       </div>
 
       <!-- 完整映射明细 -->
       <div class="section">
-        <div class="section-title">从季报产品到期货合约的完整映射</div>
+        <div class="section-title">从季报产品到期货合约的完整映射（{{ currentPeriod }} 季报 × 当期合约）</div>
         <div style="overflow-x: auto;">
           <table class="detail-table">
             <thead>
               <tr>
                 <th>季报产品</th>
                 <th>季报权重</th>
-                <th>归一化权重</th>
-                <th>等效比例</th>
-                <th>合约代码</th>
+                <th>名义敞口倍数</th>
+                <th>合约</th>
                 <th>合约年月</th>
+                <th>ETF 内占比</th>
                 <th>最终占比</th>
                 <th>品种</th>
               </tr>
@@ -91,14 +109,14 @@
             <tbody>
               <tr v-for="(row, i) in rows" :key="i">
                 <td><strong>{{ row.product }}</strong></td>
-                <td>{{ fmt(row.quarter_weight) }}%</td>
-                <td>{{ fmt(row.normalized_weight) }}%</td>
-                <td>{{ fmt4(row.etf_ratio) }}</td>
-                <td><code>{{ row.contract_code }}</code></td>
-                <td :title="row.contract_name">
-                  {{ row.contract_ym || '-' }}
+                <td>{{ fmt(row.etf_weight_pct) }}%</td>
+                <td>{{ fmt4(row.futures_ratio) }}</td>
+                <td><code>{{ row.display_code }}</code></td>
+                <td>
+                  {{ row.contract_ym || row.contract_month }}
                   <span v-if="row.month_label" class="ym-sub">（{{ row.month_label }}）</span>
                 </td>
+                <td>{{ fmt(row.inner_ratio * 100) }}%</td>
                 <td><strong>{{ fmt(row.final_pct) }}%</strong></td>
                 <td>
                   <span class="badge" :class="row.variety === 'WTI' ? 'badge-wti' : 'badge-brent'">
@@ -108,17 +126,17 @@
               </tr>
               <tr class="summary-row">
                 <td colspan="6" style="text-align: right;">WTI 小计</td>
-                <td>{{ fmt(wtiTotal) }}%</td>
+                <td>{{ fmt(variety('WTI')) }}%</td>
                 <td>-</td>
               </tr>
               <tr class="summary-row">
                 <td colspan="6" style="text-align: right;">Brent 小计</td>
-                <td>{{ fmt(brentTotal) }}%</td>
+                <td>{{ fmt(variety('Brent')) }}%</td>
                 <td>-</td>
               </tr>
               <tr class="summary-row total-row">
-                <td colspan="6" style="text-align: right;"><strong>合计</strong></td>
-                <td><strong>{{ fmt(summary.total_penetrated) }}%</strong></td>
+                <td colspan="6" style="text-align: right;"><strong>合计（占基金净值）</strong></td>
+                <td><strong>{{ fmt(summary.total_penetrated_pct) }}%</strong></td>
                 <td>-</td>
               </tr>
             </tbody>
@@ -143,23 +161,27 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="m in monthStats" :key="m.ym">
+              <tr v-for="m in byMonth" :key="m.ym">
                 <td><strong>{{ m.ym }}</strong></td>
                 <td><code>{{ m.cl }}</code></td>
-                <td>{{ m.wti ? fmt(m.wti.pct) + '%' : '—' }}</td>
-                <td><code v-if="m.brent">{{ m.brent.code }}</code><span v-else>—</span></td>
-                <td>{{ m.brent ? fmt(m.brent.pct) + '%' : '—' }}</td>
-                <td>{{ m.coverage }}</td>
-                <td><strong>{{ fmt(m.total) }}%</strong></td>
+                <td>{{ m.wti ? fmt(m.wti) + '%' : '—' }}</td>
+                <td><code v-if="m.brent">{{ m.brent_code }}</code><span v-else>—</span></td>
+                <td>{{ m.brent ? fmt(m.brent) + '%' : '—' }}</td>
+                <td>
+                  <span v-if="m.wti">WTI {{ Number(m.ym.slice(5, 7)) }} 月</span>
+                  <span v-if="m.wti && m.brent"> + </span>
+                  <span v-if="m.brent">Brent {{ Number(m.ym.slice(5, 7)) }} 月</span>
+                </td>
+                <td><strong>{{ fmt(m.wti + m.brent) }}%</strong></td>
               </tr>
               <tr class="summary-row total-row">
                 <td><strong>小计</strong></td>
                 <td></td>
-                <td class="subtotal-cell">{{ fmt(wtiTotal) }}%</td>
+                <td class="subtotal-cell">{{ fmt(variety('WTI')) }}%</td>
                 <td></td>
-                <td class="subtotal-cell">{{ fmt(brentTotal) }}%</td>
+                <td class="subtotal-cell">{{ fmt(variety('Brent')) }}%</td>
                 <td></td>
-                <td class="subtotal-cell"><strong>{{ fmt(summary.total_penetrated) }}%</strong></td>
+                <td class="subtotal-cell"><strong>{{ fmt(summary.total_penetrated_pct) }}%</strong></td>
               </tr>
             </tbody>
           </table>
@@ -172,6 +194,45 @@
         <ul class="findings">
           <li v-for="(f, i) in keyFindings" :key="i" v-html="f"></li>
         </ul>
+      </div>
+
+      <!-- 未穿透 / 待补 -->
+      <div v-if="warnings.length" class="section">
+        <div class="section-title">未穿透 / 待补</div>
+        <ul class="findings">
+          <li v-for="(w, i) in warnings" :key="i">{{ w }}</li>
+        </ul>
+      </div>
+    </template>
+
+    <!-- 历史期：只列 ETF 层 -->
+    <template v-else-if="holdings.length > 0">
+      <div class="section">
+        <div class="section-title">{{ currentPeriod }} 季报 ETF 层（历史期不穿透）</div>
+        <div style="overflow-x: auto;">
+          <table class="detail-table">
+            <thead>
+              <tr>
+                <th>底层产品</th>
+                <th>名称</th>
+                <th>类型 / 地区</th>
+                <th>季报权重</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(h, i) in holdings" :key="i">
+                <td><strong>{{ h.symbol }}</strong></td>
+                <td>{{ h.name }}</td>
+                <td>{{ h.type }} / {{ h.region }}</td>
+                <td>{{ fmt(h.weight_pct) }}%</td>
+              </tr>
+              <tr class="summary-row total-row">
+                <td colspan="3" style="text-align: right;"><strong>季报产品覆盖</strong></td>
+                <td><strong>{{ fmt(summary.etf_coverage_pct) }}%</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </template>
 
@@ -194,63 +255,13 @@ const periods = ref<string[]>([])
 
 const loading = ref(false)
 const error = ref('')
-const rows = ref<any[]>([])
+const rows = ref<any[]>([])        // 合约腿（当期才有）
+const holdings = ref<any[]>([])    // 季报 ETF 层（历史期也有）
+const etfRules = ref<any[]>([])    // 当期每个 ETF 的倍数/腿（替代原手写 ruleRows）
+const warnings = ref<string[]>([])
 const summary = ref<any>({})
-
-const ruleRows = [
-  {
-    type: 'TRS追踪公开指数',
-    funds: 'CRUD / BRNT / BRNG',
-    method: '按Bloomberg指数方法论等权拆分M2/M3/M4',
-    ratio: '1.0',
-    badgeClass: 'badge-wti'
-  },
-  {
-    type: '直接持有期货',
-    funds: 'USO / OILK',
-    method: '官网披露持仓，按合约比例拆分',
-    ratio: '0.44~1.0',
-    badgeClass: 'badge-brent'
-  },
-  {
-    type: '直接持有期货',
-    funds: 'BNO',
-    method: '单一合约持仓',
-    ratio: '0.52',
-    badgeClass: 'badge-brent'
-  }
-]
-
-/** CME 期货月份代码 -> 数字月 */
-const FUTURE_MONTH: Record<string, string> = {
-  F: '01', G: '02', H: '03', J: '04', K: '05', M: '06',
-  N: '07', Q: '08', U: '09', V: '10', X: '11', Z: '12'
-}
-/** 数字月 -> 英文缩写 */
-const MONTH_ABBR: Record<string, string> = {
-  '01': 'Jan', '02': 'Feb', '03': 'Mar', '04': 'Apr', '05': 'May', '06': 'Jun',
-  '07': 'Jul', '08': 'Aug', '09': 'Sep', '10': 'Oct', '11': 'Nov', '12': 'Dec'
-}
-
-/**
- * 从期货合约代码解析标准合约年月（程序计算，不做硬编码）。
- * 例：CLX26(WTI) -> CL2611 / COX6(Brent) -> B2611 / CLM7 -> CL2706
- * 月份取自交易所月份代码，品种前缀由 variety 决定：WTI -> CL，Brent -> B。
- */
-function parseContractYm(code: string, variety: string): { ym: string; label: string } {
-  const fallback = { ym: code || '', label: '' }
-  if (!code) return fallback
-  const m = code.match(/^([A-Za-z]{1,2})([FGHJKMNQUVXZ])(\d{1,2})$/i)
-  if (!m) return fallback
-  const mm = FUTURE_MONTH[m[2].toUpperCase()]
-  if (!mm) return fallback
-  const yy = m[3].length === 1 ? `202${m[3]}` : `20${m[3]}`
-  const prefix = variety === 'Brent' ? 'B' : 'CL'
-  return {
-    ym: `${prefix}${yy.slice(2)}${mm}`,
-    label: `${MONTH_ABBR[mm]}${yy.slice(2)}`
-  }
-}
+const isLatest = ref(true)
+const latestPeriod = ref('')
 
 function fmt(v: any): string {
   return typeof v === 'number' ? v.toFixed(2) : (Number(v) || 0).toFixed(2)
@@ -259,92 +270,41 @@ function fmt4(v: any): string {
   return typeof v === 'number' ? v.toFixed(4) : (Number(v) || 0).toFixed(4)
 }
 
-const wtiTotal = computed(() =>
-  rows.value.filter((r) => r.variety === 'WTI').reduce((s, r) => s + (Number(r.final_pct) || 0), 0)
+/** 品种小计（后端 summary.by_variety 为准，前端不再自行累加） */
+function variety(name: string): number {
+  return Number(summary.value?.by_variety?.[name]) || 0
+}
+
+/** 按到期月份：后端 summary.by_month 已是程序聚合，前端只排个序 */
+const byMonth = computed(() =>
+  Object.values(summary.value?.by_month || {}).sort((a: any, b: any) =>
+    String(a.ym).localeCompare(String(b.ym))
+  )
 )
-const brentTotal = computed(() =>
-  rows.value.filter((r) => r.variety === 'Brent').reduce((s, r) => s + (Number(r.final_pct) || 0), 0)
-)
 
-/** 解析合约代码的到期月份：CLV26 -> { ym:'2026-10', yy:'26', letter:'V' } */
-function parseExpiry(code: string): { ym: string; yy: string; letter: string } | null {
-  if (!code) return null
-  const m = code.match(/^([A-Za-z]{1,2})([FGHJKMNQUVXZ])(\d{1,2})$/i)
-  if (!m) return null
-  const mm = FUTURE_MONTH[m[2].toUpperCase()]
-  if (!mm) return null
-  const yy = m[3].length === 1 ? `202${m[3]}` : `20${m[3]}`
-  return { ym: `${yy}-${mm}`, yy: yy.slice(2), letter: m[2].toUpperCase() }
-}
-
-/** 统一显示代码：WTI -> CL+月码+年，Brent -> B+月码+年（COX6 -> BX26） */
-function displayCode(code: string, variety: string): string {
-  const e = parseExpiry(code)
-  if (!e) return code
-  return `${variety === 'Brent' ? 'B' : 'CL'}${e.yy}${e.letter}`
-}
-
-/** 数字月反查月份代码字母：'11' -> 'X' */
-function monthLetter(mm: string): string {
-  return Object.keys(FUTURE_MONTH).find((k) => FUTURE_MONTH[k] === mm) || ''
-}
-
-/**
- * 按到期月份统计（一张表同时覆盖 WTI/Brent 明细与 CL 对冲折算）：
- * Brent 敞口按同月份 CL 近似合并（Brent 不便于直接对冲时，用同月 CL 替代）。
- * 同一到期月份同一品种可能有多行（如 CRUD + USO 都持有 CLX26），必须累加。
- */
-const monthStats = computed(() => {
-  const map: Record<string, { ym: string; wti: any; brent: any }> = {}
-  rows.value.forEach((r) => {
-    const e = parseExpiry(r.contract_code || '')
-    if (!e) return
-    if (!map[e.ym]) map[e.ym] = { ym: e.ym, wti: null, brent: null }
-    const key = r.variety === 'Brent' ? 'brent' : 'wti'
-    const slot = map[e.ym][key]
-    if (slot) slot.pct += Number(r.final_pct) || 0
-    else map[e.ym][key] = {
-      code: displayCode(r.contract_code, r.variety),
-      pct: Number(r.final_pct) || 0
-    }
-  })
-  return Object.values(map)
-    .map((m) => {
-      const mm = m.ym.slice(5, 7)
-      const yy = m.ym.slice(2, 4)
-      const parts: string[] = []
-      if (m.wti) parts.push(`WTI ${Number(mm)} 月`)
-      if (m.brent) parts.push(`Brent ${Number(mm)} 月`)
-      return {
-        ...m,
-        cl: `CL${yy}${monthLetter(mm)}`,
-        coverage: parts.join(' + '),
-        total: (m.wti?.pct || 0) + (m.brent?.pct || 0)
-      }
-    })
-    .sort((a, b) => a.ym.localeCompare(b.ym))
-})
-
+/** 关键发现：全部由后端 summary 推导，前端不再自己解析合约码 */
 const keyFindings = computed(() => {
   const out: string[] = []
-  const total = Number(summary.value.total_penetrated) || 0
-  const list = monthStats.value
+  const total = Number(summary.value.total_penetrated_pct) || 0
+  const list = byMonth.value as any[]
   if (list.length > 0) {
-    const t = list.reduce((a, b) => (b.total > a.total ? b : a))
+    const t = list.reduce((a: any, b: any) => ((b.wti + b.brent) > (a.wti + a.brent) ? b : a))
+    const tv = t.wti + t.brent
     out.push(
-      `<strong>${t.ym} 是主战场</strong>：${t.total.toFixed(2)}%，占穿透部分的 ${total ? ((t.total / total) * 100).toFixed(1) : '0'}%`
+      `<strong>${t.ym} 是主战场</strong>：${tv.toFixed(2)}%，占穿透部分的 ${total ? ((tv / total) * 100).toFixed(1) : '0'}%`
     )
   }
-  const w = wtiTotal.value
-  const b = brentTotal.value
+  const w = variety('WTI')
+  const b = variety('Brent')
   if (w + b > 0) {
     out.push(
-      `<strong>品种结构</strong>：WTI ${w.toFixed(2)}% / Brent ${b.toFixed(2)}%，WTI 占穿透部分 ${(((w / (w + b)) * 100)).toFixed(1)}%`
+      `<strong>品种结构</strong>：WTI ${w.toFixed(2)}% / Brent ${b.toFixed(2)}%，WTI 占穿透部分 ${((w / (w + b)) * 100).toFixed(1)}%`
     )
   }
-  const rest = 100 - total
+  const cover = Number(summary.value.etf_coverage_pct) || 0
   out.push(
-    `<strong>剩余 ${rest.toFixed(2)}%</strong> 为不可穿透部分（OTC 互换 + 现金类资产）`
+    `<strong>未穿透 ${(100 - total).toFixed(2)}%</strong>：其中现金类 ${Math.max(0, 100 - cover).toFixed(2)}%，` +
+    `其余为无公开合约腿的底层（见下方「未穿透 / 待补」）`
   )
   return out
 })
@@ -377,12 +337,17 @@ async function fetchData() {
     const data = await resp.json()
     const payload = data?.data || data
 
-    const list = payload.penetrated || []
-    rows.value = list.map((r: any) => {
-      const { ym, label } = parseContractYm(r.contract_code || '', r.variety || '')
-      return { ...r, contract_ym: ym || r.contract_code, month_label: label }
-    })
+    rows.value = payload.penetrated || []
+    holdings.value = payload.holdings || []
+    etfRules.value = payload.etf_rules || []
+    warnings.value = payload.warnings || []
+    isLatest.value = payload.is_latest !== false
+    latestPeriod.value = payload.latest_period || payload.period || ''
     summary.value = payload.summary || {}
+    // 后端已按 DB 回填 periods（含无持仓的期），以它为准更稳
+    if (Array.isArray(payload.periods) && payload.periods.length && !periods.value.length) {
+      periods.value = payload.periods
+    }
   } catch (e: any) {
     error.value = e?.message || '加载失败'
   } finally {
@@ -641,6 +606,29 @@ code {
 }
 .findings :deep(strong) {
   color: #1f2328;
+}
+
+/* [AI-2026-11-24] 历史期提示条 */
+.pen-banner {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #fff8c5;
+  border: 1px solid rgba(212, 167, 44, 0.4);
+  color: #7d4e00;
+  line-height: 1.7;
+}
+.pen-banner a {
+  color: #0969da;
+  font-weight: 600;
+}
+
+/* 结构说明列：长文本收窄，避免把表格撑爆 */
+.cell-structure {
+  max-width: 420px;
+  color: #656d76;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 @media (max-width: 900px) {

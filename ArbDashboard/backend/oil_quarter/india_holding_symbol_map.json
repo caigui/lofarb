@@ -1,0 +1,85 @@
+{
+  "_description": "164824 工银印度季报持仓名称 → symbol/region/currency 等元数据映射。键名=季报披露名核心子串。10 只 ETF 跨美/英/日/港四地；^INDA-EU/JP/HK 是原型 INDA 的异地份额（虚拟符号，不在此映射），此处按季报真实 ETF 逐只落库。",
+  "_source": "D:/Downloads/Q1.pdf, q2.pdf, Q3.pdf（工银瑞信印度市场LOF 2026 Q1/Q2/Q3 季报，基金投资明细）",
+  "_note_inv": "Q3 第9只 Invesco India ETF 真实 ticker=IMVP（2026-11-28 查实：INV 实为 Innventure Inc 股价0.12；东财107.IMVP/新浪IMVP 均验证）。本映射 11-28 由 INV 纠正为 IMVP。",
+  "_note_currency": "NDIA/INRL 伦敦上市但季报公允价值按 USD 口径折算（同原油 CRUD/BRNT 的 UK/USD 先例）；1678=JP/JPY；2836=HK/HKD。 holding_service.CURRENCY_FX_COL 需覆盖这四种货币后方可接 hsv/hrv（本次不动）。",
+  "mappings": {
+    "WisdomTree India Earnings Fund": {
+      "symbol": "EPI",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "WisdomTree Asset Management Inc"
+    },
+    "iShares MSCI India ETF": {
+      "symbol": "INDA",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "BlackRock Fund Advisors"
+    },
+    "iShares MSCI India UCITS ETF": {
+      "symbol": "NDIA",
+      "region": "UK",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "BlackRock Asset Management Ireland Ltd"
+    },
+    "Amundi MSCI India Swap UCITS ETF": {
+      "symbol": "INRL",
+      "region": "UK",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "Amundi Asset Management SAS"
+    },
+    "iShares MSCI India Small-Cap ETF": {
+      "symbol": "SMIN",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "BlackRock Fund Advisors"
+    },
+    "iShares India 50 ETF": {
+      "symbol": "INDY",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "BlackRock Fund Advisors"
+    },
+    "NEXT FUNDS Nifty 50 Linked Exchange Traded Fund": {
+      "symbol": "1678",
+      "region": "JP",
+      "currency": "JPY",
+      "type": "ETF",
+      "manager": "Nomura Asset Management Co Ltd"
+    },
+    "Columbia India Consumer ETF": {
+      "symbol": "INCO",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "Columbia Management Investment Advisers LLC"
+    },
+    "VanEck India Growth Leaders ETF": {
+      "symbol": "GLIN",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "VanEck"
+    },
+    "iShares Core SENSEX India ETF": {
+      "symbol": "2836",
+      "region": "HK",
+      "currency": "HKD",
+      "type": "ETF",
+      "manager": "BlackRock Asset Management North Asia Ltd"
+    },
+    "Invesco India Exchange-Traded Fund Trust": {
+      "symbol": "IMVP",
+      "region": "US",
+      "currency": "USD",
+      "type": "ETF",
+      "manager": "Invesco Capital Management LLC"
+    }
+  }
+}

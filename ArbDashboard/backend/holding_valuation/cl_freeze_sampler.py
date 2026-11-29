@@ -33,6 +33,11 @@
     symbol 如 'CL2610'/'CL2611'/'CL2612'。
   - 落库后按 RETAIN_DAYS（默认 30 天，见配置区）滚动保留，并清掉历史遗留的主力连续
     symbol='CL' 及过期合约（不在当前活跃列表中的）。
+  [2026-11-27 东哥拍板] 到期守卫：所有来源的合约（近月±1 / Brent 书 / WTI 敞口 /
+    近月链起点）统一按 holding_service.cl_last_trading_day() 判到期，最后交易日已过
+    就不采。此前近月链起点 hardcode「当月+1」没有守卫，CL2612 在 11-20 摘牌后仍被
+    采样，11-23~25 连续三天四个点位全是 84.074（新浪只返最后成交价），写进冻结价
+    会让 hrv 分母恒等 hsv 的假数据。
   - 采样成功经 Hermes 电报(Telegram)通道推送一条给东哥（每天三次，每次带三合约价）。
     [2026-09-17] 东哥已停微信 bot，通道统一走 Telegram（@dongge_inspect_bot，无主动消息频率限制）。
 
@@ -53,6 +58,15 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+# 到期判据唯一权威 = services.holding_service.cl_last_trading_day()
+# （deploy/roll_oil_contracts.py 同源同规则；不要在采样器里再写第四份拷贝）。
+# holding_service 只依赖 stdlib，模块级无 DB 副作用，standalone 采样器可安全导入。
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+from services.holding_service import cl_last_trading_day  # noqa: E402
 
 # ---------- 配置 ----------
 DEFAULT_DB = "/home/ubuntu/arbtest/database/arb_master.db"
@@ -453,6 +467,16 @@ def main() -> int:
     near_chain = f"{ny % 100:02d}{nm:02d}"
     if near_chain not in CONTRACTS:
         CONTRACTS.append(near_chain)
+    # [2026-11-27] 统一到期守卫：四个来源（有效近月±1 / Brent 书 / WTI 敞口 /
+    # 近月链起点）全部按最后交易日过滤。摘牌后新浪 hf_CL 只返最后成交价，
+    # 旧版「近月链起点=当月+1」无守卫 ⇒ CL2612 在 11-23~25 被写成三天同价 84.074。
+    # 到期合约从 CONTRACTS 移除后，write_rows 的清理逻辑会顺带删掉它的历史行。
+    alive = [c for c in CONTRACTS if cl_last_trading_day(c) >= now.date()]
+    expired = [c for c in CONTRACTS if c not in alive]
+    if expired:
+        log.info("跳过已到期合约 %s（最后交易日已过）", expired)
+    CONTRACTS = alive
+
     trade_date = now.strftime("%Y-%m-%d")
     point = args.point or detect_point(now)
     if point is None:

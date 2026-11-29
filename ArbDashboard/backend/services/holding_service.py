@@ -12,11 +12,17 @@
 - usa_etf_daily_prices：底层标的报告日收盘价
 - market_data_service.get_realtime_quote：底层标的实时行情
 """
+import calendar
+import logging
 import re
 import sqlite3
+import threading
+import time
 from datetime import datetime, timezone, timedelta
 from datetime import date as _date
 from typing import Dict, Any, List, Optional
+
+_log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -38,6 +44,48 @@ SYMBOL_ALIAS: Dict[str, str] = {
 #    低于此值说明它只有报告日当天的快照（如 1671 只有 2 个点），
 #    硬算会退化成"前填一个僵死价格"参与加权，必须从篮子剔除。
 MIN_SYMBOL_DAYS_RATIO = 0.70
+
+
+# ---------------------------------------------------------------------------
+# [AI-2026-11-25 东哥需求] 本机 hsv 滞后自愈：状态与"应有日期"口径
+# ---------------------------------------------------------------------------
+_OIL_HEAL_COOLDOWN = 300          # 秒：两次补拉尝试的最小间隔（防抖，避免反复 SSH）
+_oil_heal_lock = threading.Lock()
+_oil_heal_state: Dict[str, Any] = {"inflight": False, "last_attempt": 0.0, "last_result": None}
+
+
+def _is_arm_runtime() -> bool:
+    """True = 跑在 ARM（ARM 自身即 hsv 真源，不需要从自己拉）。"""
+    import os
+    return os.path.exists("/home/ubuntu/arbtest/database")
+
+
+def _prev_us_trading_day(d: _date) -> _date:
+    """早于 d 的最近一个美股交易日（不含 d 本身）。"""
+    try:
+        from arbcore.utils.market_calendar import is_us_trading_day
+    except Exception:  # noqa: BLE001 — 日历库缺失时退化为「周一~周五」
+        def is_us_trading_day(x):  # type: ignore
+            return x.weekday() < 5
+    d = d - timedelta(days=1)
+    for _ in range(15):
+        if is_us_trading_day(d):
+            return d
+        d -= timedelta(days=1)
+    return d
+
+
+def expected_oil_static_date(now: Optional[datetime] = None) -> Optional[str]:
+    """本机「应有」的最新 hsv 日期（YYYY-MM-DD）；无法判断返回 None。
+
+    口径：hsv(date=D) = 美东交易日 D 收盘后算出来的，北京时间 D+1 早上才有。
+    ⇒ 北京今天 T 的应有值 = T 之前最近一个美东交易日（自动跨周末/美国假日）。
+    北京 06:00 前（美东刚收盘、流水线还没跑）不判断，返回 None 避免误报滞后。
+    """
+    now = now or datetime.now()
+    if now.hour < 6:
+        return None
+    return _prev_us_trading_day(now.date()).isoformat()
 
 # 3) 覆盖率门控：篮子可算权重 / 该报告期全部基金持仓权重。
 #    低于此值说明该期缺失标的过多，复算结果不可信，仅返回不落库。
@@ -335,15 +383,26 @@ def get_active_cl_contracts(as_of_date=None):
 
 
 CL_CONTRACTS = get_active_cl_contracts()  # 模块加载时算一次（当天不变）
-# 篮子标的 -> 其确定自身净值的 NY 时点（与 hsv 口径一致）：
-#   CRUD = CME WTI 14:30 EDT；BRNT = ICE Brent 11:30 EDT（本期用 CL 带残差）；
-#   1671/1699 = TSE 收盘 15:30 JST = 02:30 EDT（东京 Simplex WTI / 野村原油多头指数，
+# 篮子标的 -> 其确定自身净值的时点。**判据只有一条：必须等于 hsv 取该价的那一刻**
+# （013_4 §4.2 已立铁律；用 hrv−NAV 越小越好去挑 anchor 会让补量≡0、hrv≡hsv，框架自我消解）。
+#   CRUD  = LSE 收盘 16:30 伦敦 = 11:30 ET（WisdomTree WTI ETC，伦敦上市，数据源腾讯 ukCRUD）
+#   BRNT  = LSE 收盘 16:30 伦敦 = 11:30 ET（WisdomTree Brent ETC，伦敦上市，腾讯 ukBRNT）
+#   1671/1699 = TSE 收盘 15:30 JST = 02:30 ET（东京 Simplex WTI / 野村原油多头指数，
 #               501018 日本腿共 11.04%；[2026-09-26] 补上，此前被兜底归到 1600，
 #               分母锚点错位 13.5h，实测系统性 -1.74%（对估值 -0.18%））；
 #   其余美股/港股原油 ETF 净值按 NY 收盘近似 -> 16:00。
+# 🔴 [2026-11-25 东哥拍板] CRUD 由 1430 改为 1130：
+#   旧值 1430 的推理是「CRUD 底层是 WTI -> WTI 在 14:30 结算」，把**底层资产**误当**数据源**。
+#   估值取的是 CRUD 这只 ETC 在 LSE 的市场收盘价，不是 WTI 结算价 ⇒ anchor 必须跟数据源走。
+#   （另：14:30 是 **CME WTI 结算时点（美国）**，与 CRUD 这只伦敦 ETC 的收盘无关；
+#     日本腿对应的是 0230。旧注释把「底层资产的结算时点」当成了「该 ETC 的收盘时点」。）
+#   实测 scripts/cl_proxy_tracking_error.py（2026-10-26~11-24，21 天，真值=各腿各自收盘价）：
+#     MAE  CL2701 46.26->30.01bp / CL2702 38.45->30.62bp / CL2703 27.03->22.92bp（三档一致改善 15~35%）。
+#   当日影响（11-25 10:40）：hrv 2.125703 -> 2.132918（+0.0072 元 / +0.339pp）。
+#   ⚠️ 绝不能改成「统一 1600」：统一 1600 会让每腿补量恒为 0 ⇒ hrv 恒等于 hsv，实时估值失去意义。
 # 取价时若映射到的点在 freeze 中缺失（历史日 / 未采到），逐腿回落 "1600"（见 _value_one_contract）。
 POINT_BY_SYMBOL: Dict[str, str] = {
-    "CRUD": "1430",
+    "CRUD": "1130",
     "BRNT": "1130",
     "1671": "0230",
     "1699": "0230",
@@ -382,7 +441,7 @@ ETF_EXPOSURE_SEED = {
         ("OILK", 18.54, 1.0, "直接持期货（ProShares 官网 2026-11-11：CLG7/CLM7/CLZ7 三腿 32.13/34.33/33.53%，全在远月；名义敞口≈满仓）", "2702", 0.321332, "WTI", 0, 1),
         ("OILK", 18.54, 1.0, "直接持期货（ProShares 官网 2026-11-11：CLG7/CLM7/CLZ7 三腿 32.13/34.33/33.53%，全在远月；名义敞口≈满仓）", "2706", 0.343334, "WTI", 0, 1),
         ("OILK", 18.54, 1.0, "直接持期货（ProShares 官网 2026-11-11：CLG7/CLM7/CLZ7 三腿 32.13/34.33/33.53%，全在远月；名义敞口≈满仓）", "2712", 0.335334, "WTI", 0, 1),
-        ("BNO", 18.37, 1.067, "直接持Brent近月（名义敞口≈107%=合同金额÷净资产，非52%；SEC 10-Q印证108%）", "2611", 1.0, "Brent", 0, 1),
+        ("BNO", 18.37, 1.0, "直接持Brent近月；无杠杆、名义敞口≈净值100%（官网实测 11-20 98.29% / 11-23 100.00%；旧记 107% 系瞬时超配被当结构）", "2611", 1.0, "Brent", 0, 1),
         ("BRNT", 14.90, 1.0, "TRS→彭博BCOMCO4T（单合约，双月滚；2026-09-16 已滚至2701）", "2701", 1.0, "Brent", 0, 1),
         ("BRNG", 3.67, 1.0, "同BRNT（英镑份额）", "2701", 1.0, "Brent", 0, 1),
     ],
@@ -393,15 +452,15 @@ ETF_EXPOSURE_SEED = {
         ("CRUD", 19.75, 1.0, "TRS→彭博BCLMT4T（永久跳过近月，M2/M3/M4等权，每月重置）", "2701", 1.0 / 3, "WTI", 1, 1),
         ("BRNT", 18.57, 1.0, "TRS→彭博BCOMCO4T（单合约，双月滚；2026-09-16 已滚至2701）", "2701", 1.0, "Brent", 0, 1),
         ("USO", 17.05, 1.05, "直接持期货+互换（每月初滚仓；名义敞口≈105%=合同金额÷净资产，非44%）", "2611", 1.0, "WTI", 1, 1),
-        ("BNO", 12.57, 1.067, "直接持Brent近月（名义敞口≈107%=合同金额÷净资产，非52%；SEC 10-Q印证108%）", "2611", 1.0, "Brent", 0, 1),
+        ("BNO", 12.57, 1.0, "直接持Brent近月；无杠杆、名义敞口≈净值100%（官网实测 11-20 98.29% / 11-23 100.00%；旧记 107% 系瞬时超配被当结构）", "2611", 1.0, "Brent", 0, 1),
         ("03175", 7.81, 1.0, "三星 S&P GSCI 原油 ER：近月滚动 WTI（韩元计价，结构同 USO 近月）", "2611", 1.0, "WTI", 1, 1),
         ("DBO", 18.20, 1.0, "DBIQ Optimum Yield：单张WTI，每月初从未来1-13月选滚动收益最优月（动态，需实测当前合约）", "待实测", 1.0, "WTI", 0, 0),
     ],
     # 501018（2026Q2 季报权重）：OILUSA 为 CMCI 曲线多期限分散，标待核实
     "501018": [
         ("BRNT", 18.79, 1.0, "TRS→彭博BCOMCO4T（单合约，双月滚；2026-09-16 已滚至2701）", "2701", 1.0, "Brent", 0, 1),
-        ("BNO", 18.67, 1.067, "直接持Brent近月（名义敞口≈107%=合同金额÷净资产，非52%；SEC 10-Q印证108%；Nov26约9/30到期，9/18实测50/50滚动中）", "2611", 0.5, "Brent", 0, 1),
-        ("BNO", 18.67, 1.067, "直接持Brent近月（名义敞口≈107%=合同金额÷净资产，非52%；SEC 10-Q印证108%；Nov26约9/30到期，9/18实测50/50滚动中）", "2612", 0.5, "Brent", 0, 1),
+        ("BNO", 18.67, 1.0, "直接持Brent近月；无杠杆、名义≈净值100%（官网 11-20 98.29%/11-23 100.00%；旧记107%系瞬时超配；Nov26 9/30到期、9/18曾50/50滚动）", "2611", 0.5, "Brent", 0, 1),
+        ("BNO", 18.67, 1.0, "直接持Brent近月；无杠杆、名义≈净值100%（官网 11-20 98.29%/11-23 100.00%；旧记107%系瞬时超配；Nov26 9/30到期、9/18曾50/50滚动）", "2612", 0.5, "Brent", 0, 1),
         ("CRUD", 18.66, 1.0, "TRS→彭博BCLMT4T（永久跳过近月，M2/M3/M4等权，每月重置）", "2611", 1.0 / 3, "WTI", 1, 1),
         ("CRUD", 18.66, 1.0, "TRS→彭博BCLMT4T（永久跳过近月，M2/M3/M4等权，每月重置）", "2612", 1.0 / 3, "WTI", 1, 1),
         ("CRUD", 18.66, 1.0, "TRS→彭博BCLMT4T（永久跳过近月，M2/M3/M4等权，每月重置）", "2701", 1.0 / 3, "WTI", 1, 1),
@@ -416,6 +475,58 @@ ETF_EXPOSURE_SEED = {
 ETF_EXPOSURE_AS_OF = "2026-09-17"
 ETF_EXPOSURE_SOURCE = "ETF官网持仓 + 彭博官方日程表 + 东京/韩国ETF招股书(1671/1699/03175) + 东哥纠正文(名义敞口倍数)"
 
+# CME 月代码（F..Z 跳过 I/L/O/Q 的部分规则：原油用 F G H J K M N Q U V X Z）
+_MONTH_CODE = {1: "F", 2: "G", 3: "H", 4: "J", 5: "K", 6: "M",
+               7: "N", 8: "Q", 9: "U", 10: "V", 11: "X", 12: "Z"}
+
+
+def contract_code(month: str, variety: str = "WTI") -> str:
+    """'2702' + WTI → 'CLG7'；'2703' + Brent → 'COH7'（BCOM 口径）。
+
+    与 `penetration_service._display()` 同一规则：品种前缀 + 月份码 + 年份末位 1 位。
+    依据（官网原文）：03175 三星 CLF7/CLG7/CLH7、OILK CLG7/CLM7/CLZ7、BCOM Jan27(COF7)。
+    🔴 月份码是「合约月」，不是页面上印的到期英文月（OILK `20/JAN/2027 CLG7` ⇒ 合约月是 2 月）。
+    """
+    m = str(month or "")
+    if len(m) != 4 or not m.isdigit():
+        return month or "—"
+    letter = _MONTH_CODE.get(int(m[2:4]))
+    if not letter:
+        return month
+    return f"{'CO' if variety == 'Brent' else 'CL'}{letter}{m[1]}"
+
+
+# [2026-11-28 东哥定] GIFT Nifty 近月合约月（HRV 卡片显示用；取价仍用连续报价，自动切月）。
+# 到期规则 = 每月最后星期二（2025-09 NSE 全指数衍生品新规，GIFT 跟随，旧"最后周四"已废）。
+# 与 scripts/india_feeds/gift_roll.py 同一规则；合约月只用于卡片展示换月，不进 HRV 数值。
+_GIFT_MONTH_CODE = {1: "F", 2: "G", 3: "H", 4: "J", 5: "K", 6: "M",
+                    7: "N", 8: "Q", 9: "U", 10: "V", 11: "X", 12: "Z"}
+
+
+def gift_active_contract_month(as_of: Optional[_date] = None) -> Dict[str, Any]:
+    """返回当前近月 GIFT Nifty 合约月 {contract_month, month_code, expiry_date, symbol}。
+
+    判据：as_of <= 本月最后星期二 ⇒ 本月有效；否则切下月（现金交割，不依赖末日流动性）。
+    """
+    as_of = as_of or _date.today()
+    last = calendar.monthrange(as_of.year, as_of.month)[1]
+    exp_this = _date(as_of.year, as_of.month, last)
+    exp_this -= timedelta(days=(exp_this.weekday() - 1) % 7)  # 最后周二 Tue=1
+    if as_of <= exp_this:
+        y, m = as_of.year, as_of.month
+    else:
+        y, m = (as_of.year + 1, 1) if as_of.month == 12 else (as_of.year, as_of.month + 1)
+    last = calendar.monthrange(y, m)[1]
+    exp = _date(y, m, last)
+    exp -= timedelta(days=(exp.weekday() - 1) % 7)
+    code = _GIFT_MONTH_CODE[m]
+    return {
+        "contract_month": "%04d%02d" % (y, m),
+        "month_code": code,
+        "expiry_date": exp.isoformat(),
+        "symbol": "NIFTY%d%sFUT" % (y % 100, code),  # 如 NIFTY26ZFUT；niftytrader 实盘写作 NIFTY26DECFUT
+    }
+
 
 class HoldingService:
     def __init__(self, db, market_data_service=None):
@@ -426,6 +537,29 @@ class HoldingService:
         from arbcore.database.managers.base import ensure_wal_once
         ensure_wal_once(self.db.db_path)
         return sqlite3.connect(self.db.db_path, timeout=15.0)
+
+    # [2026-11-28 东哥定] 持仓穿透基金清单：DB 权威（unified_fund_list.holding_kind）。
+    #   HSV 自算名单 / 本机拉回 / 滞后自愈统一走这里——以后加基金只改 DB 一行，不改代码。
+    def holding_fund_codes(self) -> List[str]:
+        """从 unified_fund_list 读 holding_kind 非空的所有基金代码（oil/india/…）。
+
+        列缺失（旧库未补列）时降级为空列表，由调用方决定是否兜底。绝不硬编码基金代码。
+        """
+        try:
+            conn = self._get_conn()
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(unified_fund_list)")}
+                if "holding_kind" not in cols:
+                    return []
+                rows = conn.execute(
+                    "SELECT fund_code FROM unified_fund_list "
+                    "WHERE holding_kind IS NOT NULL AND TRIM(holding_kind)<>'' "
+                    "ORDER BY fund_code").fetchall()
+                return [str(r[0]) for r in rows]
+            finally:
+                conn.close()
+        except Exception:
+            return []
 
     def get_periods(self, fund_code: str) -> List[Dict[str, str]]:
         """返回该基金可用的报告期列表（按报告日倒序，仅保留季度 Q1~Q4，过滤 H1/H2 等半年报）。"""
@@ -1315,6 +1449,67 @@ class HoldingService:
     # ------------------------------------------------------------------
     # 持仓实时估值（hrv）：季报持仓法 + CL 期货实时价
     # ------------------------------------------------------------------
+    def get_realtime_valuation_india(self, fund_code: str) -> Dict[str, Any]:
+        """[2026-11-28 东哥定] 印度基金持仓实时估值（hrv）= T−1 持仓静态估值 × (1 + GIFT Nifty 当日涨跌)。
+
+        与原油 get_realtime_valuation 平行、同一前端卡片复用：
+          - 分母 = 本地 unified_fund_history.holding_static_val（ARM 通用引擎 get_recalc_history 落库、
+            本机 pull_oil_static_from_arm 拉回，与原油同一条链）；
+          - 实时源 = gift_nifty_quotes 最新快照（ARM cron 每 5 分钟采，分钟级非 tick）；
+          - 🔴 不带 β（东哥 2026-11-28 定：先用 ×GIFT 涨跌，β 以后再讨论）。
+
+        返回核心字段 hrv / base_date / base_nav / lof_price / gift_change_pct / status，
+        前端持仓实时估值卡片只读这些字段，故与原油结构兼容（无 contracts = 无合约切换）。
+        """
+        lof_price, lof_price_source = self._fetch_lof_price(fund_code)
+        conn = self._get_conn()
+        try:
+            # T−1 = 库内最新已落 holding_static_val 的日期（ARM 自算权威）
+            row = conn.execute(
+                "SELECT date, holding_static_val FROM unified_fund_history "
+                "WHERE fund_code=? AND holding_static_val IS NOT NULL AND date<? "
+                "ORDER BY date DESC LIMIT 1", (fund_code, datetime.now().strftime("%Y-%m-%d"))
+            ).fetchone()
+            gift = conn.execute(
+                "SELECT quote_ts_bj, price, change_pct, delayed FROM gift_nifty_quotes "
+                "ORDER BY quote_ts_bj DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+
+        if not row or row[1] is None:
+            return _rt_err(fund_code, "no_base_nav", lof_price=lof_price,
+                           lof_price_source=lof_price_source)
+        base_date, base_nav = row[0], float(row[1])
+        gift_pct = float(gift[2]) if (gift and gift[2] is not None) else None
+        hrv = round(base_nav * (1 + gift_pct / 100.0), 6) if gift_pct is not None else None
+        rt_premium = (lof_price / hrv - 1.0) if (hrv and lof_price) else None
+        total_change = (hrv / base_nav - 1.0) if (hrv and base_nav) else None
+        gc = gift_active_contract_month()  # 近月合约月（卡片展示换月用；取价仍连续报价）
+        return {
+            "fund_code": fund_code,
+            "status": "ok" if hrv is not None else "no_gift_quote",
+            "base_date": base_date,
+            "base_nav": round(base_nav, 6),
+            "hrv": hrv,
+            "lof_price": lof_price,
+            "lof_price_source": lof_price_source,
+            "realtime_premium": round(rt_premium, 6) if rt_premium is not None else None,
+            "total_change_pct": round(total_change, 6) if total_change is not None else None,
+            "valid_weight_sum": None,  # 印度单代理口径无逐腿权重，卡片显 '-'
+            "components": [],
+            "gift_change_pct": gift_pct,
+            "gift_quote_ts": gift[0] if gift else None,
+            "gift_price": gift[1] if gift else None,
+            "gift_delayed": bool(gift[3]) if gift else None,
+            "gift_contract_month": gc["contract_month"],
+            "gift_month_code": gc["month_code"],
+            "gift_expiry_date": gc["expiry_date"],
+            "gift_contract_symbol": gc["symbol"],
+            "valuation_kind": "india",
+            "caveat": "GIFT Nifty 连续报价分钟级快照（非 tick，近月自动切月）；HRV = T−1 持仓静态估值 ×(1+GIFT 当日涨跌)",
+            "calc_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
     def get_realtime_valuation(self, fund_code: str, cl_fetcher=None) -> Dict[str, Any]:
         """持仓实时估值（hrv）—— 有效近月±1 三合约对比版。
 
@@ -1702,12 +1897,29 @@ class HoldingService:
                 "FROM etf_contract_exposure WHERE fund_code=? "
                 "ORDER BY weight_pct DESC, contract_month",
                 (fund_code,)).fetchall()
+            # 🟢 [2026-11-25] 季报权重单一真源 = fund_report_holdings 最新期。
+            # 起因：本表 weight_pct 是 2026Q2 的冗余副本，季报更新到 Q3 后没人同步 ⇒ 同一只基金
+            # 出现两个真相：「实时估值页卡片」按 Q2 报 WTI 57.1% / Brent 36.9%、合计 94.1%，
+            # 「底层穿透页」按 Q3 报 57.91% / 38.24%、合计 96.15%（东哥一眼看出不一致）。
+            # 现在权重一律现取季报；副本列只在季报缺该标的时兜底，并在返回里标 weight_source。
+            # ⚠️ 别把 weight_pct 同步回 Q3 就完事 —— 那是打补丁，Q4 出来还会错一次。
+            _rp = conn.execute(
+                "SELECT MAX(report_period) FROM fund_report_holdings WHERE fund_code=?",
+                (fund_code,)).fetchone()
+            report_period = _rp[0] if _rp else None
+            report_w: Dict[str, float] = {}
+            if report_period:
+                report_w = {(s or "").strip().upper(): float(wt or 0) * 100
+                            for s, wt in conn.execute(
+                                "SELECT symbol, weight FROM fund_report_holdings "
+                                "WHERE fund_code=? AND report_period=?",
+                                (fund_code, report_period))}
         finally:
             conn.close()
 
         if not rows:
             return {
-                "fund_code": fund_code, "as_of": None, "etfs": [],
+                "fund_code": fund_code, "as_of": None, "report_period": None, "etfs": [],
                 "wti_months": [], "wti_book_nav_pct": 0.0,
                 "brent": {"months": [], "book_nav_pct": 0.0},
                 "hedge_plan": None, "pending_nav_pct": 0.0,
@@ -1725,21 +1937,29 @@ class HoldingService:
         def _is_month(m) -> bool:
             return bool(m) and str(m).isdigit()
 
+        def _w(etf: str, fallback: float):
+            """季报权重优先（单一真源）；季报里没有该标的才回落副本列。"""
+            v = report_w.get((etf or "").strip().upper())
+            return (v, "report") if v is not None else (float(fallback or 0), "exposure")
+
         etf_order: List[str] = []
         etf_map: Dict[str, Any] = {}
         for etf, w, fr, struct, month, ir, variety, mcl_ok, in_book, _as in rows:
             if not in_book and _is_month(month):
                 continue  # 退役腿：不展示
+            w_use, w_src = _w(etf, w)
             if etf not in etf_map:
                 etf_order.append(etf)
-                etf_map[etf] = {"etf": etf, "weight_pct": round(w, 2),
+                etf_map[etf] = {"etf": etf, "weight_pct": round(w_use, 2),
+                                "weight_source": w_src,
                                 "futures_ratio": fr, "structure": struct,
                                 "variety": variety, "contracts": [], "pending": False}
             if not in_book:
                 etf_map[etf]["pending"] = True
             etf_map[etf]["contracts"].append(
-                {"month": month, "pct": round(ir * 100, 1), "mcl_ok": bool(mcl_ok), "in_book": bool(in_book)})
-        etfs = [etf_map[e] for e in etf_order]
+                {"month": month, "code": contract_code(month, variety),
+                 "pct": round(ir * 100, 1), "mcl_ok": bool(mcl_ok), "in_book": bool(in_book)})
+        etfs = sorted([etf_map[e] for e in etf_order], key=lambda x: -x["weight_pct"])
 
         # 表2：按合约月聚合（仅 in_book=1；退役腿与待核实均不计入，避免兜底假数据）
         # [2026-11-13] pending 只统计「结构不明」（非月份型），退役腿不进 pending。
@@ -1747,11 +1967,12 @@ class HoldingService:
         brent_agg: Dict[str, Dict[str, Any]] = {}
         wti_total = brent_total = pending_total = 0.0
         for etf, w, fr, _struct, month, ir, variety, mcl_ok, in_book, _as in rows:
+            w_use = _w(etf, w)[0]
             if not in_book:
                 if not _is_month(month):
-                    pending_total += w * fr * ir
+                    pending_total += w_use * fr * ir
                 continue
-            exp = w * fr * ir  # % of NAV
+            exp = w_use * fr * ir  # % of NAV
             if variety == "WTI":
                 agg = wti_agg.setdefault(month, {"exp": 0.0, "mcl_ok": bool(mcl_ok), "from": []})
                 agg["exp"] += exp
@@ -1764,13 +1985,13 @@ class HoldingService:
                 brent_total += exp
 
         wti_months = [
-            {"month": m, "exp_nav_pct": round(v["exp"], 1),
+            {"month": m, "code": contract_code(m, "WTI"), "exp_nav_pct": round(v["exp"], 2),
              "book_pct": round(v["exp"] / wti_total * 100, 1) if wti_total > 0 else 0.0,
              "from": "+".join(sorted(set(v["from"]))), "mcl_ok": v["mcl_ok"]}
             for m, v in sorted(wti_agg.items())
         ]
         brent_months = [
-            {"month": m, "exp_nav_pct": round(v["exp"], 1),
+            {"month": m, "code": contract_code(m, "Brent"), "exp_nav_pct": round(v["exp"], 2),
              "book_pct": round(v["exp"] / brent_total * 100, 1) if brent_total > 0 else 0.0,
              "from": "+".join(sorted(set(v["from"])))}
             for m, v in sorted(brent_agg.items())
@@ -1788,18 +2009,19 @@ class HoldingService:
                 "months": [m["month"] for m in plan],
                 "weights": weights,
                 "coverage_book_pct": round(s / wti_total * 100, 1) if wti_total > 0 else 0.0,
-                "coverage_nav_pct": round(s, 1),
+                "coverage_nav_pct": round(s, 2),
             }
 
         return {
             "fund_code": fund_code,
-            "as_of": as_of,
+            "as_of": as_of,              # 腿快照日期（etf_contract_exposure 里最晚一条腿）
+            "report_period": report_period,  # 季报权重来源期（如 2026Q3）；权重不再取本表副本列
             "etfs": etfs,
             "wti_months": wti_months,
-            "wti_book_nav_pct": round(wti_total, 1),
-            "brent": {"months": brent_months, "book_nav_pct": round(brent_total, 1)},
+            "wti_book_nav_pct": round(wti_total, 2),
+            "brent": {"months": brent_months, "book_nav_pct": round(brent_total, 2)},
             "hedge_plan": hedge_plan,
-            "pending_nav_pct": round(pending_total, 1),
+            "pending_nav_pct": round(pending_total, 2),
             "message": None,
         }
 
@@ -2532,24 +2754,29 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
                     pass
 
 
-    def pull_oil_static_from_arm(self, fund_codes=("160723", "161129", "501018"),
-                                   recent_days: int = 400) -> Dict[str, Any]:
-        """[AI-2026-09-23 B方案] 从 ARM 拉取原油三基金的 holding_static_val 回本地库。
+    def pull_oil_static_from_arm(self, fund_codes=None,
+                                 recent_days: int = 400) -> Dict[str, Any]:
+        """[B方案] 从 ARM 拉取持仓穿透基金的 holding_static_val 回本地库。
 
-        本地 HoldingAnalysis 表格列 + 弹窗仍读本地 holding_static_val；B 方案下该值由 ARM 自算
+        本地 HoldingAnalysis 表格列 + 弹窗仍读本地 holding_static_val；该值由 ARM 自算
         （daily_updater 的 _step_oil_recalc），本地不再本地计算，每日从 ARM(自算权威) 拉回即可。
+        🔴 [2026-11-28 东哥定] 名单 = DB 权威 unified_fund_list.holding_kind 动态取，
+           不再写死三原油；以后加基金只改 DB 一行。remote 只读、不改 ARM 库表结构。
         失败就地返回 dict，绝不抛异常。
         """
         import json
         import subprocess
+        codes = list(fund_codes) if fund_codes else self.holding_fund_codes()
+        if not codes:
+            return {"status": "error", "message": "holding_kind 清单为空（DB 未补列/无基金）"}
+        # remote SQL 的 IN 名单由本机动态生成，只含 [0-9] 基金代码，杜绝注入
+        safe_codes = [c for c in codes if str(c).isdigit()]
+        in_clause = ",".join("'%s'" % c for c in safe_codes)
         remote = (
             'import sqlite3, json\n'
             'con = sqlite3.connect("/home/ubuntu/arbtest/database/arb_master.db")\n'
-            # [AI-2026-10-08 东哥拍板] 去掉 AND holding_static_val IS NOT NULL：
-            # ARM 端「非假期缺价」被拦的行会由"有值"变 NULL，若只拉非空值，
-            # 本机会永久保留那个前填假值，与 ARM 权威源分叉（实证 10-06 160723）。
-            # 拉全量（含 NULL），upsert 时写回 NULL 即完成对齐；ARM 未剪枝的老行不受影响。
-            'rows = con.execute("SELECT fund_code, date, holding_static_val FROM unified_fund_history WHERE fund_code IN (\'160723\',\'161129\',\'501018\')").fetchall()\n'
+            # [AI-2026-10-08 东哥拍板] 拉全量（含 NULL），upsert 写回 NULL 完成与 ARM 权威对齐。
+            f'rows = con.execute("SELECT fund_code, date, holding_static_val FROM unified_fund_history WHERE fund_code IN ({in_clause})").fetchall()\n'
             'print(json.dumps(rows))\n'
         )
         try:
@@ -2586,6 +2813,96 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
             return {"status": "error", "message": "SSH 超时（arm 不可达）"}
         except Exception as e:
             return {"status": "error", "message": str(e)[:300]}
+
+    # ==================================================================
+    # [AI-2026-11-25 东哥需求] 本机 hsv 滞后自愈（惰性补拉，不依赖定时时机）
+    # ==================================================================
+    # 背景（2026-11-25 实测）：ARM 09:30 才启动清晨刷新、09:37:59 才算完 hsv；
+    #   本机只在「开看板」时 pull。开盘那几分钟打开看板 ⇒ 本机拿到的是 T-2 的 hsv。
+    #   后果：hrv 分母错一天，160723 溢价 −0.698% 被算成 −1.059%（偏高 0.36pp），
+    #   而当天真实 basket 只涨 1.14%、模型按 CL 代理推了 1.60% —— 双重误差叠加。
+    #
+    # 为什么不把 ARM 清晨刷新提前 2 小时（东哥提出的备选）：
+    #   硬约束在上游 VPS —— usa_prices 08:00 产、woody 09:20 产（deploy_vps.py crontab），
+    #   ARM 必须等 VPS 全部落盘再拉，否则拉到半成品（main.py morning_refresh 同款注释）。
+    #   提前到 07:30 会重演 11-22「usa_prices 落后一档」那个坑。⇒ 只能在「读」这一侧自愈。
+    #
+    # 方案：请求实时估值时若 base_date < 「应有日期」，后台线程立刻从 ARM 补拉（节流 300s），
+    #   前端拿到 healing=true 后 6s 自动重试一次。补齐即停，不产生周期性 SSH 负担。
+    def _local_latest_hsv_date(self, fund_codes=None) -> Optional[str]:
+        # [2026-11-28 东哥定] 名单 DB 权威动态取，不写死三原油。
+        codes = list(fund_codes) if fund_codes else self.holding_fund_codes()
+        if not codes:
+            return None
+        conn = self._get_conn()
+        try:
+            q = ",".join("?" * len(codes))
+            row = conn.execute(
+                f"SELECT MAX(date) FROM unified_fund_history "
+                f"WHERE fund_code IN ({q}) AND holding_static_val IS NOT NULL",
+                tuple(codes)).fetchone()
+            return row[0] if row and row[0] else None
+        finally:
+            conn.close()
+
+    def oil_static_staleness(self, base_date: Optional[str] = None,
+                             trigger_heal: bool = True) -> Dict[str, Any]:
+        """本机 hsv 是否落后于应有日期；落后则后台补拉一次。
+
+        base_date：本次实时估值实际用到的 hsv 日期（get_realtime_valuation 返回）；
+                   传 None 则现查本地库最大 hsv 日期。
+        返回 dict，绝不抛异常（调用方是高频端点，不能因诊断逻辑挂掉）。
+        """
+        try:
+            local = base_date or self._local_latest_hsv_date()
+            expected = expected_oil_static_date()
+            if not expected:
+                return {"base_date": local, "expected": None, "is_stale": False,
+                        "healing": False, "reason": "凌晨不判断",
+                        "inflight": _oil_heal_state["inflight"]}
+            is_stale = bool(local) and local < expected
+            healing = False
+            if is_stale and trigger_heal and not _is_arm_runtime():
+                healing = self._start_oil_heal()
+            return {
+                "base_date": local,
+                "expected": expected,
+                "is_stale": is_stale,
+                "healing": healing or (is_stale and _oil_heal_state["inflight"]),
+                "inflight": _oil_heal_state["inflight"],
+                "last_attempt": _oil_heal_state["last_attempt"],
+                "last_result": _oil_heal_state["last_result"],
+                "reason": ("本机缺 %s 的持仓静态估值" % expected) if is_stale else "已是最新",
+            }
+        except Exception as e:  # noqa: BLE001 — 诊断逻辑绝不影响估值主链
+            _log.warning(f"[hsv自愈] staleness 判断异常: {e}")
+            return {"base_date": base_date, "expected": None, "is_stale": False,
+                    "healing": False, "error": str(e)[:200]}
+
+    def _start_oil_heal(self) -> bool:
+        """起后台线程补拉 hsv（单飞 + 300s 节流）。返回 True=本次真的发起了。"""
+        now_ts = time.time()
+        with _oil_heal_lock:
+            if _oil_heal_state["inflight"]:
+                return False
+            if now_ts - _oil_heal_state["last_attempt"] < _OIL_HEAL_COOLDOWN:
+                return False
+            _oil_heal_state["inflight"] = True
+            _oil_heal_state["last_attempt"] = now_ts
+
+        def _worker():
+            try:
+                r = self.pull_oil_static_from_arm()
+                _oil_heal_state["last_result"] = r
+                _log.info(f"[hsv自愈] 补拉完成: {r.get('status')} {r.get('message', '')[:120]}")
+            except Exception as e:  # noqa: BLE001
+                _oil_heal_state["last_result"] = {"status": "error", "message": str(e)[:200]}
+                _log.warning(f"[hsv自愈] 补拉异常: {e}")
+            finally:
+                _oil_heal_state["inflight"] = False
+
+        threading.Thread(target=_worker, name="oil-hsv-heal", daemon=True).start()
+        return True
 
     def sync_oil_to_arm(self) -> Dict[str, Any]:
         """daily_updater 流水线尾部挂接入口：[AI-2026-09-23 B方案]

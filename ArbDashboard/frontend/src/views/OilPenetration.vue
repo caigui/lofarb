@@ -1,18 +1,23 @@
 <!--
-  [AI-2026-10-10] 「原油穿透」三基金持仓口径页（Model B 季报持仓口径）
-  - 行数据：getDashboard({ category: '黄金原油' }) 前端过滤 501018/160723/161129，约 5s 轮询
-  - 持仓口径：getFundHoldingRealtime(code) 取 { hrv, base_nav }，约 20s 轮询
-  - SUPREME 铁律：任何字段缺失显示 --，严禁用 0/最近值兜底
-  - 行点击跳 /holding-analysis?code=&name=（与 HoldingAnalysis 页对接）
+  [AI-2026-11-28] 「持仓穿透」统一入口页（原「原油穿透」扩建）
+  - 一张表覆盖所有季报持仓法基金：三原油(oil) + 164824 工银印度(india)，按 holding_kind 区分。
+  - 基金种类来源：DB unified_fund_list.holding_kind（DB 权威，dashboard 行带出）。
+  - 行数据：现价/涨跌幅/NAV/净值日期 = 主看板同源（原油 category=黄金原油，印度 category=QDII欧美）。
+  - 持仓估值（2026-11-28 统一）：全部走 getFundHoldingRealtime，后端按 holding_kind 分支
+      · 原油(oil)   = CL 多合约首合约 {hrv, base_nav}
+      · 印度(india) = GIFT Nifty 单一 HRV {hrv, base_nav}（无合约切换）
+    🔴 绝不用主看板 static_val（woody 口径）冒充持仓静态估值。
+  - 点行统一进 /holding-analysis（三原油 + 164824 共用同一季报持仓分析组件）。
+  - SUPREME 铁律：任何字段缺失显示 --，严禁用 0/最近值兜底。
 -->
 <template>
   <div class="oil-page">
     <n-card :bordered="false" class="main-card" content-style="padding: 0;">
       <div class="page-header">
-        <h1 class="page-title">原油穿透</h1>
+        <h1 class="page-title">持仓穿透</h1>
         <p class="page-subtitle">
-          季报持仓口径（Model B，与主看板标准估值口径不同）·
-          仅 501018 / 160723 / 161129 三只原油 LOF · 点击行查看季报持仓分析
+          季报持仓口径（与主看板标准估值口径不同）· 三只原油 LOF + 164824 工银印度 ·
+          按基金种类区分估值来源 · 点击行查看季报持仓分析
         </p>
       </div>
 
@@ -29,12 +34,14 @@
 </template>
 
 <script setup lang="ts">
-// [AI-2026-10-10] 新建「原油穿透」页：三基金持仓口径（Model B）表格 + 路由/菜单接线
+// [AI-2026-11-28] 原「原油穿透」扩建为「持仓穿透」统一入口：加基金种类列 + 164824 行
 import { ref, h, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { NCard, NDataTable, NText } from 'naive-ui'
+import { NCard, NDataTable, NText, NTag } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { getDashboard, getFundHoldingRealtime } from '../api/fundApi'
+import {
+  getDashboard, getFundHoldingRealtime
+} from '../api/fundApi'
 import {
   formatPrice, formatValuation, formatPercent, formatPremium,
   priceColor, shortDate, cleanFundName
@@ -42,16 +49,16 @@ import {
 
 const router = useRouter()
 
-// 固定顺序：501018 → 160723 → 161129（东哥口径）
+// 固定顺序：501018 → 160723 → 161129 → 164824（东哥口径，原油前三不动，印度追加）
 const OIL_FUNDS = ['501018', '160723', '161129']
+const INDIA_FUND = '164824'
+const ORDER = [...OIL_FUNDS, INDIA_FUND]
 
-// 行数据：getDashboard({ category: '黄金原油' }) 后前端过滤出三个代码
-// [AI-2026-10-10] 列改为与主看板完全相同前 10 列后，补充行类型字段：
-//   price（收盘价）/ realtime_price（盘中实时价，优先）/ prev_close / price_change（涨跌幅）
-//   / nav（T-2净值）/ nav_date（净值日期）—— 均与主看板同源同字段
 type DashboardRow = {
   fund_code: string
   fund_name: string
+  category?: string
+  holding_kind?: string
   price?: number | null
   realtime_price?: number | null
   prev_close?: number | null
@@ -60,15 +67,17 @@ type DashboardRow = {
   nav_date?: string | null
 }
 
-// 持仓口径（Model B）：hrv=实时估值，base_nav=T-1静态估值
+// 持仓口径：hrv=实时估值，base_nav=T-1静态估值（原油=holding，印度=自研HSV/HRV）
 type HoldingData = { hrv: number | null; base_nav: number | null }
 
 const rows = ref<DashboardRow[]>([])
 const holdingMap = ref<Record<string, HoldingData>>({})
 const loading = ref(false)
 
-// [SUPREME] 现价口径与主看板一致：盘中取 realtime_price，缺失/<=0 才退回收盘价 price；
-// 两者都缺则 null（溢价显示 --，绝不兜底）
+const kindOf = (row: DashboardRow): string =>
+  row.holding_kind || (row.fund_code === INDIA_FUND ? 'india' : 'oil')
+
+// [SUPREME] 现价口径与主看板一致：盘中取 realtime_price，缺失/<=0 退回收盘价 price
 const curPrice = (row: DashboardRow): number | null => {
   const rp = row?.realtime_price
   if (rp && rp > 0) return rp
@@ -77,46 +86,49 @@ const curPrice = (row: DashboardRow): number | null => {
   return null
 }
 
-// ---- 行数据轮询（约 5s）----
+// ---- 行数据轮询（约 5s）：原油 category + 印度 category 各取一次 ----
 let rowTimer: ReturnType<typeof setInterval> | null = null
 const fetchRows = async () => {
   try {
-    const res: any = await getDashboard({ category: '黄金原油' })
-    const list: DashboardRow[] = res?.data?.data || []
-    // 前端过滤出三只原油代码，按固定顺序 501018 → 160723 → 161129 排列
-    rows.value = OIL_FUNDS
-      .map((code) => list.find((r) => r.fund_code === code))
+    const [oilRes, indiaRes] = await Promise.all([
+      getDashboard({ category: '黄金原油' }),
+      getDashboard({ category: 'QDII欧美' })
+    ])
+    const oilList: DashboardRow[] = oilRes?.data?.data || []
+    const indiaList: DashboardRow[] = indiaRes?.data?.data || []
+    const pick = (code: string) =>
+      oilList.find((r) => r.fund_code === code) || indiaList.find((r) => r.fund_code === code)
+    rows.value = ORDER
+      .map((code) => pick(code))
       .filter((r): r is DashboardRow => r != null)
   } catch (e) {
-    console.error('获取黄金原油看板数据失败', e)
+    console.error('获取持仓穿透看板数据失败', e)
   }
 }
 
 // ---- 持仓口径轮询（约 20s）----
-// 端点返回 {data:{contracts:{合约:{hrv, base_nav, ...}}}}，取首个合约（当前近月）
-// 与 Dashboard.vue / HoldingAnalysis.vue 的取法对齐（读 getFundHoldingRealtime 的 data.data）
+// [2026-11-28 东哥定] 原油/印度统一走 getFundHoldingRealtime（后端按 holding_kind 分支）：
+//   原油 → contracts 取首合约；印度 → 顶层 hrv/base_nav（GIFT Nifty 口径）。不再用自研 india API。
 let holdingTimer: ReturnType<typeof setInterval> | null = null
 const fetchHoldings = async () => {
-  await Promise.all(OIL_FUNDS.map(async (code) => {
+  await Promise.all(ORDER.map(async (code) => {
     try {
       const res: any = await getFundHoldingRealtime(code)
       const d = res?.data?.data
-      if (d && d.contracts) {
+      if (!d) return
+      if (d.contracts) {
+        // 原油：多合约，取首个
         const keys = Object.keys(d.contracts)
         const c = keys.length > 0 ? d.contracts[keys[0]] : null
-        // [SUPREME] 缺失就置 null（?? null），绝不用 0/最近值兜底
-        holdingMap.value[code] = {
-          hrv: c?.hrv ?? null,
-          base_nav: c?.base_nav ?? null
-        }
+        holdingMap.value[code] = { hrv: c?.hrv ?? null, base_nav: c?.base_nav ?? null }
+      } else if (d.valuation_kind === 'india') {
+        // 印度：单一 HRV（GIFT Nifty），顶层字段
+        holdingMap.value[code] = { hrv: d.hrv ?? null, base_nav: d.base_nav ?? null }
       }
-    } catch (e) {
-      // [SUPREME] 请求失败保留上次成功值，不清除、不兜底
-    }
+    } catch (e) { /* 请求失败保留上次成功值，不清除、不兜底 */ }
   }))
 }
 
-// ---- 轮询管理（独立于 fundStore.currentTab，不碰主看板轮询）----
 onMounted(() => {
   loading.value = true
   fetchRows().finally(() => { loading.value = false })
@@ -129,171 +141,100 @@ onUnmounted(() => {
   if (holdingTimer) clearInterval(holdingTimer)
 })
 
-// ---- 表格列 ----
-// [AI-2026-10-10] 东哥指令：列名/顺序/格式化/涨跌颜色/列宽与主看板完全一致，只保留到「T-1估值溢价」为止
-// （主看板右侧「成交额」起的列全部不要）。列名大体与主看板一致，但按东哥 2026-10-10 指令：
-// 估值两列加「持仓」前缀（实时估值→持仓实时估值、T-1静态估值→T-1持仓静态估值）防口径歧义，溢价列名不变；
-// 但 实时估值=T-2/实时估值 等 4 列的值仍是持仓口径（Model B：holding.hrv / holding.base_nav），
-// 与主看板标准估值口径不同 —— 副标题口径提示必须保留。
-// 涨跌幅列字段口径照抄主看板：有 prev_close 用 (现价-prev_close)/prev_close 实时算，否则退回行数据 price_change。
+// ---- 表格列：原油列原样保留，新增「基金种类」列 ----
 const columns: DataTableColumns<DashboardRow> = [
   {
-    // [AI-2026-10-10] 主看板列 2「代码」：NText code 样式 + .code-cell，列宽 65 对齐主看板
-    title: '代码',
-    key: 'fund_code',
-    width: 65,
-    align: 'center',
+    title: '代码', key: 'fund_code', width: 65, align: 'center',
+    render(row) { return h(NText, { code: true, class: 'code-cell' }, { default: () => row.fund_code || '-' }) }
+  },
+  {
+    title: '名称', key: 'fund_name', width: 130, align: 'left', ellipsis: { tooltip: true },
+    render(row) { return h('span', {}, cleanFundName(row.fund_name)) }
+  },
+  {
+    // [AI-2026-11-28] 新增：基金种类（DB unified_fund_list.holding_kind），供按种类路由/区分估值来源
+    title: '基金种类', key: 'holding_kind', width: 84, align: 'center',
     render(row) {
-      return h(NText, { code: true, class: 'code-cell' }, { default: () => row.fund_code || '-' })
+      const k = kindOf(row)
+      const label = k === 'oil' ? '原油' : k === 'india' ? '印度' : (k || '--')
+      const type = k === 'oil' ? 'info' : k === 'india' ? 'warning' : 'default'
+      return h(NTag, { size: 'small', type, bordered: false }, { default: () => label })
     }
   },
   {
-    // [AI-2026-10-10] 主看板列 3「名称」：cleanFundName + ellipsis tooltip，列宽 130 对齐主看板
-    // [AI-2026-10-12 重做 名称列左对齐] align center→left（与主看板名称列一致；宽度 130 不变）
-    title: '名称',
-    key: 'fund_name',
-    width: 130,
-    align: 'left',
-    ellipsis: { tooltip: true },
-    render(row) {
-      return h('span', {}, cleanFundName(row.fund_name))
-    }
-  },
-  {
-    // [AI-2026-10-10] 主看板列 4「现价」：curPrice（盘中 realtime_price 优先，缺失/<=0 退回收盘价 price），
-    // formatPrice(3位小数)；两者都缺 → '--'（SUPREME，不用 0）
-    title: '现价',
-    key: 'price',
-    width: 62,
-    align: 'center',
+    title: '现价', key: 'price', width: 62, align: 'center',
     render(row) {
       const p = curPrice(row)
-      return p == null
-        ? h('span', { class: 'num-cell' }, '--')
-        : h('span', { class: 'num-cell' }, formatPrice(p))
+      return h('span', { class: 'num-cell' }, p == null ? '--' : formatPrice(p))
     }
   },
   {
-    // [AI-2026-10-10] 主看板列 5「涨跌幅」：照抄主看板 render —— 有 prev_close 用现价实时算，
-    // 否则取行数据 price_change；缺失 → '-'（SUPREME 占位，不用 0）
-    title: '涨跌幅',
-    key: 'price_change',
-    width: 66,
-    align: 'center',
+    title: '涨跌幅', key: 'price_change', width: 66, align: 'center',
     render(row) {
-      // 有 prev_close 时用现价实时算；现价双缺（cp=null）→ 退回行数据 price_change（缺失则 '-'）
       const cp = curPrice(row)
-      // [SUPREME] 盘中双缺时 cp=null → 显示 '-'（主看板同场景也是 '-'），不用 0 兜底
-      const chg = row.prev_close && cp != null
-        ? (cp - row.prev_close) / row.prev_close * 100
-        : row.price_change
+      const chg = row.prev_close && cp != null ? (cp - row.prev_close) / row.prev_close * 100 : row.price_change
       if (chg == null || (chg === 0 && cp == null)) return '-'
-      return h('span', {
-        class: 'num-cell strong',
-        style: { color: priceColor(chg) }
-      }, formatPercent(chg, 2))
+      return h('span', { class: 'num-cell strong', style: { color: priceColor(chg) } }, formatPercent(chg, 2))
     }
   },
   {
-    // [AI-2026-10-10] 东哥指令：列名「实时估值」→「持仓实时估值」（与主看板标准口径列区分防歧义），值 = holding.hrv（Model B）
-    // 标题用主看板同款 col-title-wrapper 单行居中写法；缺失 → '--'；列宽 80→100 适配 6 字表头不折行
     title: () => h('div', { class: 'col-title-wrapper' }, [
       h('div', { style: 'font-size: 12px; font-weight: bold;' }, '持仓实时估值')
     ]),
-    key: 'rt_val_display',
-    width: 100,
-    align: 'center',
+    key: 'rt_val_display', width: 100, align: 'center',
     render(row) {
       const nav = holdingMap.value[row.fund_code]?.hrv
-      // [SUPREME] hrv 为 null → 显示 --，绝不用 0/最近值兜底
       return nav == null
         ? h('span', { class: 'num-cell strong' }, '--')
         : h('span', { class: 'num-cell strong' }, formatValuation(nav))
     }
   },
   {
-    // [AI-2026-10-10] 主看板列 7「实时溢价」：列名照抄主看板，值 = (现价/hrv−1)×100（Model B）
-    title: '实时溢价',
-    key: 'rt_premium',
-    width: 80,
-    align: 'center',
+    title: '实时溢价', key: 'rt_premium', width: 80, align: 'center',
     render(row) {
       const nav = holdingMap.value[row.fund_code]?.hrv
       const p = curPrice(row)
-      // [SUPREME] hrv 或现价为 null → 溢价显示 --，绝不兜底
-      if (nav == null || p == null) {
-        return h('span', { class: 'num-cell muted' }, '--')
-      }
+      if (nav == null || p == null) return h('span', { class: 'num-cell muted' }, '--')
       const pct = (p / nav - 1) * 100
-      return h('span', {
-        class: 'num-cell strong compact',
-        style: { color: priceColor(pct) }
-      }, formatPremium(pct))
+      return h('span', { class: 'num-cell strong compact', style: { color: priceColor(pct) } }, formatPremium(pct))
     }
   },
   {
-    // [AI-2026-10-10] 主看板列 8：黄金原油属 t2Tabs → 主看板表头即 'T-2净值'（不带「日」，2026-10-10 改名），照抄
-    title: 'T-2净值',
-    key: 'nav',
-    width: 66,
-    align: 'center',
-    render(row) {
-      // 行数据 nav 缺失/为 0 → formatValuation 返回 '-'（主看板同源口径，非造数）
-      return h('span', { class: 'num-cell muted' }, formatValuation(row.nav ?? null))
-    }
+    title: 'T-2净值', key: 'nav', width: 66, align: 'center',
+    render(row) { return h('span', { class: 'num-cell muted' }, formatValuation(row.nav ?? null)) }
   },
   {
-    // [AI-2026-10-10] 主看板列 9「净值日期」：NText depth=3 + .date-cell + shortDate(MM-DD)，缺失显示 '-'
-    title: '净值日期',
-    key: 'nav_date',
-    width: 60,
-    align: 'center',
-    render(row) {
-      return h(NText, { depth: 3, class: 'date-cell' }, { default: () => shortDate(row.nav_date || '') })
-    }
+    title: '净值日期', key: 'nav_date', width: 60, align: 'center',
+    render(row) { return h(NText, { depth: 3, class: 'date-cell' }, { default: () => shortDate(row.nav_date || '') }) }
   },
   {
-    // [AI-2026-10-10] 东哥指令：列名「T-1静态估值」→「T-1持仓静态估值」防口径歧义，值 = holding.base_nav（Model B）
-    // 列宽 82→118 适配 8 字表头不折行
     title: () => h('div', { class: 'col-title-wrapper' }, [
       h('div', { style: 'font-size: 12px; font-weight: bold;' }, 'T-1持仓静态估值')
     ]),
-    key: 'static_val_display',
-    width: 118,
-    align: 'center',
+    key: 'static_val_display', width: 118, align: 'center',
     render(row) {
       const nav = holdingMap.value[row.fund_code]?.base_nav
-      // [SUPREME] base_nav 为 null → 显示 --，绝不兜底
       return nav == null
         ? h('span', { class: 'num-cell strong' }, '--')
         : h('span', { class: 'num-cell strong' }, formatValuation(nav))
     }
   },
   {
-    // [AI-2026-10-10] 主看板列 11「T-1估值溢价」：列名照抄主看板，值 = (现价/base_nav−1)×100（Model B）
-    title: 'T-1估值溢价',
-    key: 'static_premium',
-    width: 92,
-    align: 'center',
+    title: 'T-1估值溢价', key: 'static_premium', width: 92, align: 'center',
     render(row) {
       const nav = holdingMap.value[row.fund_code]?.base_nav
       const p = curPrice(row)
-      // [SUPREME] base_nav 或现价为 null → 溢价显示 --，绝不兜底
-      if (nav == null || p == null) {
-        return h('span', { class: 'num-cell muted' }, '--')
-      }
+      if (nav == null || p == null) return h('span', { class: 'num-cell muted' }, '--')
       const pct = (p / nav - 1) * 100
-      return h('span', {
-        class: 'num-cell compact',
-        style: { color: priceColor(pct) }
-      }, formatPremium(pct))
+      return h('span', { class: 'num-cell compact', style: { color: priceColor(pct) } }, formatPremium(pct))
     }
   }
 ]
 
-// 行点击 → 跳转季报持仓分析页（HoldingAnalysis 读 query.code / query.name）
+// 行点击 → 统一进 HoldingAnalysis 季报持仓分析页（读 query.code/name）
 const rowProps = (row: DashboardRow) => ({
   onClick: () => {
+    // [AI-2026-11-28 东哥定] 三原油 + 164824 统一进同一「季报持仓分析」页；HRV/HSV 差异后续再接。
     router.push({
       path: '/holding-analysis',
       query: { code: row.fund_code, name: row.fund_name }
@@ -304,77 +245,27 @@ const rowProps = (row: DashboardRow) => ({
 </script>
 
 <style scoped>
-/* [AI-2026-10-10] 页面容器 + 标题区 */
-.oil-page {
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.page-header {
-  padding: 4px 12px 8px;
-}
-.page-title {
-  font-size: 18px;
-  font-weight: 800;
-  color: #1f2937;
-  margin: 0;
-}
-.page-subtitle {
-  font-size: 12px;
-  color: #64748b;
-  margin: 2px 0 0;
-}
-
-/* [AI-2026-10-10] 主卡片（复制自 Dashboard.vue .main-card 风格） */
+.oil-page { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.page-header { padding: 4px 12px 8px; }
+.page-title { font-size: 18px; font-weight: 800; color: #1f2937; margin: 0; }
+.page-subtitle { font-size: 12px; color: #64748b; margin: 2px 0 0; }
 .main-card {
-  border-radius: 8px;
-  background-color: #fff;
-  border: 1px solid #e5edf7;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
-  overflow: hidden;
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
+  border-radius: 8px; background-color: #fff; border: 1px solid #e5edf7;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05); overflow: hidden;
+  width: 100%; max-width: 100%; box-sizing: border-box;
 }
-
-/* [AI-2026-10-10] 代码小字（.code-cell）：对齐主看板代码列 NText code 样式 */
-.code-cell {
-  /* [AI-2026-10-12 重做 字体统一token] Fira Code/Consolas/monospace 旧栈 → var(--co-font-mono) */
-  font-family: var(--co-font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  color: #1f2937;
-}
-/* 净值日期（.date-cell，对齐主看板） */
+.code-cell { font-family: var(--co-font-mono); font-size: 12px; font-weight: 700; color: #1f2937; }
 .date-cell { font-size: 11px; color: #64748b; }
-/* 数值单元格（.num-cell）及修饰类 .strong/.muted/.compact */
-.num-cell {
-  /* [AI-2026-10-12 重做 字体统一token] Inter/Fira Code/Consolas/sans 旧栈 → var(--co-font-sans) */
-  font-family: var(--co-font-sans);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: #1f2937;
-}
+.num-cell { font-family: var(--co-font-sans); font-size: 13px; font-variant-numeric: tabular-nums; color: #1f2937; }
 .num-cell.strong { font-weight: 750; }
 .num-cell.muted { color: #64748b; }
 .num-cell.compact { font-size: 12px; }
-/* 状态小标签（.status-pill，保留以对齐主看板） */
-.status-pill { font-size: 10px; padding-inline: 5px !important; }
-/* 列头居中（对齐主看板 .col-title-wrapper） */
-/* [AI-2026-10-12 重做 表头统一蓝底/文字] 背景 #eef5ff→#edf3fb、文字 #21395c→#33629c */
 :deep(.n-data-table-th) {
-  background-color: #edf3fb !important;
-  color: #33629c !important;
-  font-size: 12px;
-  font-weight: 800 !important;
-  border-bottom: 1px solid #dfe8f4 !important;
-  text-align: center !important;
+  background-color: #edf3fb !important; color: #33629c !important; font-size: 12px;
+  font-weight: 800 !important; border-bottom: 1px solid #dfe8f4 !important; text-align: center !important;
 }
 :deep(.n-data-table-th__title-container) {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 100% !important;
+  display: inline-flex !important; align-items: center !important;
+  justify-content: center !important; width: 100% !important;
 }
 </style>

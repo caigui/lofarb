@@ -1,5 +1,5 @@
 {
-  "_description": "原油三只 LOF 基金（501018南方/160723嘉实/161129易方达）季报 PDF 抓取配置",
+  "_description": "季报 PDF 抓取配置：原油三只 LOF（501018南方/160723嘉实/161129易方达）+ 164824 工银印度（2026-11-28 登记）",
   "funds": [
     {
       "fund_code": "160723",
@@ -24,6 +24,14 @@
       "jjgg_url_template": "https://fundf10.eastmoney.com/jjgg_161129_3.html",
       "announc_search_keywords": ["易方达原油"],
       "notes": "新加入，需首次获取Q3报告AN ID后下载验证"
+    },
+    {
+      "fund_code": "164824",
+      "fund_name": "工银印度",
+      "url_source": "eastmoney_jjgg",
+      "jjgg_url_template": "https://fundf10.eastmoney.com/jjgg_164824_3.html",
+      "announc_search_keywords": ["工银印度"],
+      "notes": "2026-11-28 登记：PDF 来源复用原油抓取框架；持仓表结构为10只海外ETF，解析适配器需逐季验证后再写库，Q1/Q2/Q3 已由 load_india_holdings.py 灌入"
     }
   ],
   "pdf_base_url": "https://pdf.dfcfw.com/pdf/H2_",

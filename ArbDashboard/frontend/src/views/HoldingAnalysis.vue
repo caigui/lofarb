@@ -111,29 +111,40 @@
             <n-card
               size="small"
               class="stat-card"
-              content-style="padding: 10px; cursor: pointer;"
-              style="transition: background 0.2s;"
-              :style="penetrationReady ? { background: '#f0f9ff', border: '1px solid #bae6fd' } : { background: '#f8fafc' }"
-              @click="penetrationReady ? goToPenetration() : null"
-              @mouseenter="penetrationReady = true"
-              @mouseleave="penetrationReady = false"
+              :content-style="isIndia ? 'padding: 10px;' : 'padding: 10px; cursor: pointer;'"
+              :style="!isIndia && penetrationReady ? { background: '#f0f9ff', border: '1px solid #bae6fd' } : { background: '#f8fafc' }"
+              @click="!isIndia && penetrationReady ? goToPenetration() : null"
+              @mouseenter="!isIndia && (penetrationReady = true)"
+              @mouseleave="!isIndia && (penetrationReady = false)"
             >
-              <div style="font-size: 11px; color: #64748b; margin-bottom: 4px;">底层期货（点击穿透）</div>
-              <div v-if="penetrationData" style="display: flex; gap: 12px; flex-wrap: wrap;">
-                <div>
-                  <div style="font-size: 15px; font-weight: bold; color: #ea580c;">{{ wtiPct.toFixed(1) }}%</div>
-                  <div style="font-size: 10px; color: #64748b;">WTI (CL)</div>
+              <!-- [2026-11-28 东哥定] 印度基金无 WTI/Brent 穿透，卡片直接写 GIFT Nifty 合约，不点击弹页 -->
+              <template v-if="isIndia">
+                <div style="font-size: 11px; color: #64748b; margin-bottom: 4px;">底层对冲合约（GIFT Nifty · SGX）</div>
+                <div style="font-size: 15px; font-weight: bold; color: #7c3aed;">
+                  {{ cSel?.gift_contract_symbol || 'NIFTYZ26' }}
                 </div>
-                <div>
-                  <div style="font-size: 15px; font-weight: bold; color: #7c3aed;">{{ brentPct.toFixed(1) }}%</div>
-                  <div style="font-size: 10px; color: #64748b;">Brent (B)</div>
+                <div style="font-size: 10px; color: #64748b; margin-top: 2px;">
+                  {{ cSel?.gift_month_code || '' }} {{ cSel?.gift_contract_month ? contractMonthLabel(cSel.gift_contract_month) : '' }}合约 · 到期 {{ cSel?.gift_expiry_date || '-' }}
                 </div>
-                <div>
-                  <div style="font-size: 15px; font-weight: bold; color: #16a34a;">{{ penetratedPct.toFixed(1) }}%</div>
-                  <div style="font-size: 10px; color: #64748b;">已穿透</div>
+              </template>
+              <template v-else>
+                <div style="font-size: 11px; color: #64748b; margin-bottom: 4px;">底层期货（点击穿透）</div>
+                <div v-if="penetrationData" style="display: flex; gap: 12px; flex-wrap: wrap;">
+                  <div>
+                    <div style="font-size: 15px; font-weight: bold; color: #ea580c;">{{ wtiPct.toFixed(1) }}%</div>
+                    <div style="font-size: 10px; color: #64748b;">WTI (CL)</div>
+                  </div>
+                  <div>
+                    <div style="font-size: 15px; font-weight: bold; color: #7c3aed;">{{ brentPct.toFixed(1) }}%</div>
+                    <div style="font-size: 10px; color: #64748b;">Brent (B)</div>
+                  </div>
+                  <div>
+                    <div style="font-size: 15px; font-weight: bold; color: #16a34a;">{{ penetratedPct.toFixed(1) }}%</div>
+                    <div style="font-size: 10px; color: #64748b;">已穿透</div>
+                  </div>
                 </div>
-              </div>
-              <div v-else style="font-size: 13px; color: #94a3b8;">—</div>
+                <div v-else style="font-size: 13px; color: #94a3b8;">—</div>
+              </template>
             </n-card>
           </n-gi>
         </n-grid>
@@ -141,7 +152,11 @@
         <!-- 持仓实时估值 -->
         <n-card v-if="valuation" size="small" class="shadow-soft" style="margin-bottom: 16px; background: #f8fafc;">
           <template #header>
-            <div style="font-size: 14px; font-weight: bold;">持仓实时估值（CL 合约月 · 近月±1）</div>
+            <div style="font-size: 14px; font-weight: bold;">
+              {{ isIndia
+                 ? '持仓实时估值（GIFT Nifty ' + (cSel?.gift_contract_month ? contractMonthLabel(cSel.gift_contract_month) : '近月') + '合约 · ' + (cSel?.gift_month_code || '') + '）'
+                 : '持仓实时估值（CL 合约月 · 近月±1）' }}
+            </div>
           </template>
           <n-grid :cols="24" :x-gap="12" :y-gap="12">
             <n-gi :span="4">
@@ -153,21 +168,22 @@
               </div>
             </n-gi>
             <!-- 实时估值：选中合约蓝字大 + 其他合约灰字小 -->
-            <n-gi :span="4" style="cursor: pointer;" @click="openRealtimeModal">
+            <n-gi :span="4" :style="isIndia ? {} : { cursor: 'pointer' }" @click="isIndia ? undefined : openRealtimeModal">
               <div style="font-size: 12px; color: #64748b;">持仓实时估值</div>
               <template v-if="cSel">
                 <div style="font-size: 18px; font-weight: bold; line-height: 1.25; color: #2563eb;">
-                  {{ cSel.hrv != null ? cSel.hrv.toFixed(4) : '缺失' }}<span style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span>
+                  {{ cSel.hrv != null ? cSel.hrv.toFixed(4) : '缺失' }}<span v-if="!isIndia" style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span><span v-else style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ cSel.gift_month_code || '' }} {{ cSel.gift_contract_month ? contractMonthLabel(cSel.gift_contract_month) : '' }}</span>
                 </div>
-                <div v-for="oc in otherContracts" :key="oc" style="font-size: 13px; font-weight: bold; line-height: 1.25; color: #94a3b8;">
+                <template v-if="!isIndia"><div v-for="oc in otherContracts" :key="oc" style="font-size: 13px; font-weight: bold; line-height: 1.25; color: #94a3b8;">
                   {{ cData(oc)?.hrv != null ? cData(oc)!.hrv.toFixed(4) : '-' }}<span style="font-size: 10px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(oc) }}</span>
-                </div>
+                </div></template>
               </template>
               <div v-else style="font-size: 18px; font-weight: bold; color: #94a3b8;">-</div>
-              <div style="font-size: 10px; color: #2563eb; margin-top: 2px;">点击核对CL分母</div>
+              <div v-if="!isIndia" style="font-size: 10px; color: #2563eb; margin-top: 2px;">点击核对CL分母</div>
+              <div v-else style="font-size: 10px; color: #2563eb; margin-top: 2px;">GIFT {{ cSel.gift_change_pct != null ? formatPercent(cSel.gift_change_pct, 2) : '-' }} · {{ cSel.gift_quote_ts || '' }}</div>
             </n-gi>
             <n-gi :span="4">
-              <div style="font-size: 12px; color: #64748b;">实时ETF现价</div>
+              <div style="font-size: 12px; color: #64748b;">实时LOF/ETF现价</div>
               <div style="font-size: 18px; font-weight: bold;" :style="{ color: cSel && cSel.lof_price != null ? '#dc2626' : '#94a3b8' }">
                 {{ cSel && cSel.lof_price != null ? cSel.lof_price.toFixed(3) : '-' }}
               </div>
@@ -180,11 +196,11 @@
               <div style="font-size: 12px; color: #64748b;">实时持仓溢价</div>
               <template v-if="cSel">
                 <div style="font-size: 18px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cSel.realtime_premium || 0) * 100) }">
-                  {{ cSel.realtime_premium != null ? formatPercent(cSel.realtime_premium * 100, 3) : '-' }}<span style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span>
+                  {{ cSel.realtime_premium != null ? formatPercent(cSel.realtime_premium * 100, 3) : '-' }}<span v-if="!isIndia" style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span>
                 </div>
-                <div v-for="oc in otherContracts" :key="'p'+oc" style="font-size: 13px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cData(oc)?.realtime_premium || 0) * 100) }">
+                <template v-if="!isIndia"><div v-for="oc in otherContracts" :key="'p'+oc" style="font-size: 13px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cData(oc)?.realtime_premium || 0) * 100) }">
                   {{ cData(oc)?.realtime_premium != null ? formatPercent(cData(oc)!.realtime_premium * 100, 3) : '-' }}<span style="font-size: 10px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(oc) }}</span>
-                </div>
+                </div></template>
               </template>
               <div v-else style="font-size: 18px; font-weight: bold; color: #94a3b8;">-</div>
               <div style="font-size: 10px; color: #94a3b8; margin-top: 2px;">现价/实时估值-1</div>
@@ -194,11 +210,11 @@
               <div style="font-size: 12px; color: #64748b;">累计涨跌贡献</div>
               <template v-if="cSel">
                 <div style="font-size: 18px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cSel.total_change_pct || 0) * 100) }">
-                  {{ cSel.total_change_pct != null ? formatPercent(cSel.total_change_pct * 100, 2) : '-' }}<span style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span>
+                  {{ cSel.total_change_pct != null ? formatPercent(cSel.total_change_pct * 100, 2) : '-' }}<span v-if="!isIndia" style="font-size: 11px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(hedgeContract) }}</span>
                 </div>
-                <div v-for="oc in otherContracts" :key="'t'+oc" style="font-size: 13px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cData(oc)?.total_change_pct || 0) * 100) }">
+                <template v-if="!isIndia"><div v-for="oc in otherContracts" :key="'t'+oc" style="font-size: 13px; font-weight: bold; line-height: 1.25;" :style="{ color: priceColor((cData(oc)?.total_change_pct || 0) * 100) }">
                   {{ cData(oc)?.total_change_pct != null ? formatPercent(cData(oc)!.total_change_pct * 100, 2) : '-' }}<span style="font-size: 10px; font-weight: normal; margin-left: 2px;">{{ contractMonthLabel(oc) }}</span>
-                </div>
+                </div></template>
               </template>
               <div v-else style="font-size: 18px; font-weight: bold; color: #94a3b8;">-</div>
             </n-gi>
@@ -390,11 +406,29 @@
           　｜　基准日 <span style="font-weight: bold;">{{ firstContract?.base_date || firstContract?.freeze_trade_date || '-' }}</span>
           　｜　基准静态估值 <span style="font-weight: bold;">{{ firstContract?.base_nav != null ? firstContract!.base_nav.toFixed(4) : '-' }}</span>
         </div>
+        <!-- [AI-2026-11-25 东哥需求] base_date 落后兜底：本机 hsv 比 ARM 少一天时后端正自动补拉，
+             不再是"这个数看着正常其实错一天"的静默状态（11-25 实测溢价虚高 0.36pp） -->
+        <div v-if="staleness?.is_stale" :style="{
+          fontSize: '12px', borderRadius: '4px', padding: '6px 10px', marginBottom: '8px',
+          background: staleness.healing ? '#fef3c7' : '#fee2e2',
+          border: '1px solid ' + (staleness.healing ? '#fcd34d' : '#fca5a5'),
+          color: staleness.healing ? '#92400e' : '#991b1b',
+        }">
+          <template v-if="staleness.healing">
+            ⏳ 基准日 <b>{{ staleness.base_date }}</b> 落后于应有日期 <b>{{ staleness.expected }}</b> ——
+            正在从 ARM 补拉最新持仓静态估值（约 10 秒），自动刷新中…
+          </template>
+          <template v-else>
+            ⚠️ 基准日 <b>{{ staleness.base_date }}</b> 落后于应有日期 <b>{{ staleness.expected }}</b>
+            （{{ staleness.reason }}）。ARM 侧可能尚未算完或今日非美股交易日。
+            <a href="javascript:void(0)" style="color: #991b1b; text-decoration: underline;" @click="syncStaticValuation">立即同步</a>
+          </template>
+        </div>
         <n-table :single-line="false" size="small" style="margin-bottom: 8px;">
           <thead>
             <tr>
               <th>对冲合约</th>
-              <th>CL 实时价</th>
+              <th>CL 实时成交价</th>
               <th>持仓实时估值</th>
               <th>实时持仓溢价</th>
               <th>每手MCL→份数</th>
@@ -468,26 +502,26 @@
 
         <!-- [AI-2026-09-17] 对冲穿透两表：静态估值(ETC市价)≠对冲(期货月份匹配)，两个独立问题 -->
         <template v-if="hedgeExposure && hedgeExposure.etfs && hedgeExposure.etfs.length">
-          <div style="font-size: 13px; font-weight: bold; margin: 8px 0 6px;">底层 ETF → 实际持有合约月（穿透 · as-of {{ hedgeExposure.as_of }}）</div>
+          <div style="font-size: 13px; font-weight: bold; margin: 8px 0 6px;">底层 ETF → 实际持有合约月（穿透 · 季报权重 {{ hedgeExposure.report_period }} · 腿快照 as-of {{ hedgeExposure.as_of }}）</div>
           <n-table :single-line="false" size="small" style="margin-bottom: 8px;">
             <thead>
               <tr><th>ETF</th><th>季报权重</th><th>结构 / 指数</th><th>当前持有合约</th><th>品种</th></tr>
             </thead>
             <tbody>
               <tr v-for="e in hedgeExposure.etfs" :key="e.etf">
-                <td style="font-weight: bold;">{{ e.etf }}<span v-if="e.pending" style="color: #b45309;"> *</span></td>
+                <td style="font-weight: bold;">{{ e.etf }}<span v-if="e.pending" style="color: #b45309;"> *</span><span v-if="e.weight_source === 'exposure'" style="color: #b45309;" title="该标的在季报里没有，权重回落到敞口表副本列"> †</span></td>
                 <td>{{ e.weight_pct }}%</td>
                 <td style="font-size: 11px; color: #64748b;">{{ e.structure }}</td>
                 <td>
                   <span v-if="e.pending" style="color: #b45309; font-weight: bold;">待核实（结构见左列）</span>
-                  <span v-else>{{ e.contracts.map((c: any) => (e.variety === 'WTI' ? 'CL ' : 'Brent ') + c.month + (e.contracts.length > 1 ? ' ×' + c.pct + '%' : '')).join(' / ') }}</span>
+                  <span v-else>{{ e.contracts.map((c: any) => (c.code || c.month) + '（' + c.month + '）' + (e.contracts.length > 1 ? ' ×' + c.pct + '%' : '')).join(' / ') }}</span>
                 </td>
                 <td :style="{ color: e.variety === 'WTI' ? '#2563eb' : '#d85a30', fontWeight: 'bold' }">{{ e.variety }}</td>
               </tr>
             </tbody>
           </n-table>
           <div v-if="hedgeExposure.pending_nav_pct > 0" style="font-size: 11px; color: #b45309; margin-bottom: 12px;">
-            * 标 {{ hedgeExposure.pending_nav_pct }}% 净值的 ETF（DBO/OILUSA 等结构特殊：动态单月 / 曲线多期限分散）未计入下方月份敞口，待实测当前合约后补。
+            * 标 {{ hedgeExposure.pending_nav_pct }}% 净值的 ETF（如 OILUSA：UBS CMCI 曲线多期限分散 swap，无「某个月」概念）未计入下方月份敞口。DBO 已于 2026-11-25 实测补腿（Feb27=2702），不再计入此项。
           </div>
 
           <div style="font-size: 13px; font-weight: bold; margin: 8px 0 6px;">归一化对冲分布：该空哪个月（WTI 书占净值 {{ hedgeExposure.wti_book_nav_pct }}%，MCL 唯一能盖的部分）</div>
@@ -497,7 +531,7 @@
             </thead>
             <tbody>
               <tr v-for="m in hedgeExposure.wti_months" :key="m.month">
-                <td>CL {{ m.month }}</td>
+                <td>{{ m.code || ('CL ' + m.month) }}（{{ m.month }}）</td>
                 <td>{{ m.book_pct }}%</td>
                 <td>{{ m.exp_nav_pct }}%</td>
                 <td>{{ m.from }}</td>
@@ -510,7 +544,7 @@
                 <td colspan="2">可对冲部分（MCL）</td>
               </tr>
               <tr v-for="bm in hedgeExposure.brent.months" :key="'b' + bm.month" style="color: #993c1d;">
-                <td>Brent {{ bm.month }}</td>
+                <td>{{ bm.code || ('Brent ' + bm.month) }}（{{ bm.month }}）</td>
                 <td>{{ bm.book_pct }}%</td>
                 <td>{{ bm.exp_nav_pct }}%</td>
                 <td>{{ bm.from }}</td>
@@ -520,15 +554,15 @@
                 <td style="font-weight: bold;">Brent 小计</td>
                 <td>100%</td>
                 <td style="font-weight: bold;">{{ hedgeExposure.brent.book_nav_pct }}%</td>
-                <td colspan="2">跨品种同月对冲（CL 对应月），覆盖至 95%；非精确，承担 WTI-Brent 价差</td>
+                <td colspan="2">跨品种同月对冲（CL 对应月），覆盖至 {{ (hedgeExposure.wti_book_nav_pct + hedgeExposure.brent.book_nav_pct).toFixed(1) }}%；非精确，承担 WTI-Brent 价差</td>
               </tr>
             </tbody>
           </n-table>
           <div v-if="hedgeExposure.hedge_plan" style="font-size: 11px; color: #64748b; margin-bottom: 12px;">
-            进阶对冲方案：{{ hedgeExposure.hedge_plan.months.join(' + ') }} 按 {{ hedgeExposure.hedge_plan.weights.join('/') }} 分配手数（覆盖 WTI 书 {{ hedgeExposure.hedge_plan.coverage_book_pct }}%，占净值 {{ hedgeExposure.hedge_plan.coverage_nav_pct }}%）；远月（MCL 流动性差）放弃。指数每月滚动，上表 as-of {{ hedgeExposure.as_of }}，滚仓后需人工更新。
+            进阶对冲方案：{{ hedgeExposure.hedge_plan.months.join(' + ') }} 按 {{ hedgeExposure.hedge_plan.weights.join('/') }} 分配手数（覆盖 WTI 书 {{ hedgeExposure.hedge_plan.coverage_book_pct }}%，占净值 {{ hedgeExposure.hedge_plan.coverage_nav_pct }}%）；远月（MCL 流动性差）放弃。季报权重取 {{ hedgeExposure.report_period }}，腿快照 as-of {{ hedgeExposure.as_of }}，滚仓后需人工更新。
           </div>
           <div v-if="mixedValuation != null" style="font-size: 11px; color: #0e7490; margin-bottom: 12px; background: #ecfeff; border-left: 3px solid #22d3ee; padding: 6px 10px;">
-            此进阶方案的「混合估值」＝上方高亮框的 <b>{{ mixedValuation.toFixed(4) }}</b>，即 WTI 部分真实混合 NAV。若按 {{ hedgeExposure.hedge_plan.months.join('/') }} 的 {{ hedgeExposure.hedge_plan.weights.join('/') }} 在 2611/2612 两合约分仓空单（而非单月对冲），WTI 基差残余≈0，混合估值即你的锁定折价基准——这是<b>根治 WTI 基差残余</b>的方案（"两合约"指 2611+2612、非"2手"；实盘整手约束下难精确落地，当前单月对冲仅作参考）。
+            此进阶方案的「混合估值」＝上方高亮框的 <b>{{ mixedValuation.toFixed(4) }}</b>，即 WTI 部分真实混合 NAV。若按 {{ hedgeExposure.hedge_plan.months.join('/') }} 的 {{ hedgeExposure.hedge_plan.weights.join('/') }} 在 {{ hedgeExposure.hedge_plan.months.join('+') }} 两合约分仓空单（而非单月对冲），WTI 基差残余≈0，混合估值即你的锁定折价基准——这是<b>根治 WTI 基差残余</b>的方案（"两合约"指 {{ hedgeExposure.hedge_plan.months.join('+') }}、非"2手"；实盘整手约束下难精确落地，当前单月对冲仅作参考）。
           </div>
         </template>
 
@@ -552,7 +586,7 @@
               <th>β(仓位)</th>
               <th>持仓实时估值</th>
               <th>实时持仓溢价</th>
-              <th>实时ETF现价</th>
+              <th>实时LOF/ETF现价</th>
               <th>每手MCL→份数</th>
               <th>赎回费</th>
               <th>净折溢价</th>
@@ -669,12 +703,18 @@ function contractMonthLabel(yymm: string): string {
   return `${m}月`
 }
 
+// [2026-11-28 东哥定] 印度基金 HRV 走 GIFT Nifty 快照、无 CL 合约月结构：
+//   后端返回顶层 hrv/lof_price/realtime_premium 等（valuation_kind='india'），
+//   直接把 valuation 顶层当 cSel 用，前端卡片同一套字段渲染，不另写页面。
+const isIndia = computed(() => (valuation.value as any)?.valuation_kind === 'india')
+
 /** 取某合约的估值对象 */
 function cData(contract: string) {
+  if (isIndia.value) return valuation.value  // 印度：单一 HRV，无合约切换
   return valuation.value?.contracts?.[contract] || null
 }
 /** 当前选中合约的估值对象 */
-const cSel = computed(() => cData(hedgeContract.value))
+const cSel = computed(() => isIndia.value ? valuation.value : cData(hedgeContract.value))
 /** 所有非选中合约列表（用于灰字副行显示；同 shownContracts 口径，2610 不显示） */
 const otherContracts = computed(() => {
   return shownContracts.value.filter((c: string) => c !== hedgeContract.value)
@@ -890,6 +930,35 @@ const contractKeys = computed(() => {
   return ks.sort((a: string, b: string) => parseInt(a) - parseInt(b))
 })
 const firstContract = computed(() => (contractKeys.value.length ? cData(contractKeys.value[0]) : null))
+
+// [AI-2026-11-25 东哥需求] 本机 hsv 滞后自愈的状态条：后端发现 base_date 落后会起后台补拉，
+// 前端只要还 stale 就重试（6s→8s→8s，最多 3 次）。实测 SSH 补拉 677 行约 10s，
+// 只试 1 次 6s 会白等；补拉到就停，ARM 也没算完则转「等待 ARM」文案。
+const staleness = computed(() => (valuation.value as any)?.staleness || null)
+let healRetryTimer: ReturnType<typeof setTimeout> | null = null
+let healTries = 0
+const scheduleHealRetry = () => {
+  if (healRetryTimer || healTries >= 3) return
+  const delay = healTries === 0 ? 6000 : 8000
+  healRetryTimer = setTimeout(async () => {
+    healRetryTimer = null
+    healTries += 1
+    await refreshRealtime()
+    const s: any = staleness.value
+    if (!s || !s.is_stale) {
+      healTries = 0
+      return
+    }
+    scheduleHealRetry()
+  }, delay)
+}
+watch(
+  () => (staleness.value as any)?.is_stale,
+  (st: any) => {
+    if (st) scheduleHealRetry()
+    else healTries = 0
+  },
+)
 // Brent 同月 CL 合约集合（从穿透配置派生；用于对比表标注跨品种对冲）
 const brentMonthSet = computed(() => new Set((hedgeExposure.value?.brent?.months || []).map((m: any) => m.month as string)))
 /** 每合约：N 手 MCL → 应买 LOF 份数（用当刻估值/CL/汇率/β 实时算） */

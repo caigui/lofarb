@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-美股/伦敦/港股 ETF 日 K 采样器（ARM 部署）。
+美股/伦敦/港股 ETF 日 K 采样器（ARM 部署，本机也复用）。
 
 功能：
 - 每日收盘后增量抓取指定标的日 K 收盘价，写入 ARM 数据库
@@ -65,6 +65,20 @@ SOURCES = {
     "OILUSA": ("six", "CH0109967858USD4"),
     "1671": ("jp", "1671.T"),
     "1699": ("jp", "1699.T"),
+    # [2026-11-28 东哥拍板] 164824 工银印度季报十只 ETF（HSV 收盘价）。
+    #   代码/名称留 ARM 不构成泄密；保密边界只在 H5 出口（nginx + DASHBOARD_MODE 双封）。
+    #   这里与原油基金共用同一张 usa_etf_daily_prices、同一采集器，避免两套维护。
+    "EPI":  [("sina", "EPI"), ("em", "107.EPI")],
+    "INDA": [("sina", "INDA"), ("em", "107.INDA")],
+    "SMIN": [("sina", "SMIN"), ("em", "107.SMIN")],
+    "INDY": [("sina", "INDY"), ("em", "105.INDY")],
+    "INCO": [("sina", "INCO"), ("em", "107.INCO")],
+    "GLIN": [("sina", "GLIN"), ("em", "107.GLIN")],
+    "IMVP": [("sina", "IMVP"), ("em", "107.IMVP")],   # Q3 第9只：Invesco India ETF
+    "NDIA": [("em", "155.NDIA"), ("yh", "NDIA.L"), ("tx", "ukNDIA")],
+    "INRL": [("tx", "ukINRL"), ("em", "155.INRL"), ("yh", "INRL.L")],
+    "1678": [("jp", "1678.T"), ("yh", "1678.T")],                 # 雅虎日本只给近 20 天，全年靠一次性回填
+    "2836": [("tx", "hk02836"), ("em", "116.02836"), ("yh", "2836.HK")],
 }
 
 # 无稳定自动化源的标的（日志提示用）。OILUSA/1671/1699 自 2026-09-26 已由 SIX/雅虎日本自动抓取，移出。
@@ -252,12 +266,32 @@ def fetch_tx(code, kind="us", n=N_DAYS_DEFAULT):
 
 
 def fetch_sina(sym, n=N_DAYS_DEFAULT):
-    """新浪美股日K。当前唯一能拿到美股长历史的免费源。"""
+    """新浪美股日K。当前唯一能拿到美股长历史的免费源。
+
+    [AI-2026-11-24] ARM 出口只有 IPv4：stock.finance.sina.com.cn 同时返回 A/AAAA，
+    urllib 按 RFC6724 优先试 IPv6，撞上无路由的 AAAA 即抛
+    "Errno 101 Network is unreachable"（11-21~24 定时链连挂 4 天、手动偶成的根因；
+    curl -4=200 / curl -6=000 已交叉验证）。此处临时把 getaddrinfo 收紧到 AF_INET，
+    仅作用于本次新浪请求，用完即还原；本 sampler 是单线程 oneshot，无并发风险。
+    """
+    import socket as _socket
     url = (
         "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_/"
         "US_MinKService.getDailyK?symbol=" + sym + "&___qn=3"
     )
-    t = _http_get(url, referer="https://finance.sina.com.cn")
+    _orig_getaddrinfo = _socket.getaddrinfo
+
+    def _ipv4_only(host, port, family=0, type=0, proto=0, flags=0):
+        return [
+            r for r in _orig_getaddrinfo(host, port, family, type, proto, flags)
+            if r[0] == _socket.AF_INET
+        ]
+
+    _socket.getaddrinfo = _ipv4_only
+    try:
+        t = _http_get(url, referer="https://finance.sina.com.cn")
+    finally:
+        _socket.getaddrinfo = _orig_getaddrinfo
     i = t.find("(")
     if i < 0:
         raise ValueError("新浪返回格式异常")
@@ -266,19 +300,84 @@ def fetch_sina(sym, n=N_DAYS_DEFAULT):
     return {k: out[k] for k in sorted(out)[-n:]}
 
 
+_EM_KLINE_URL = (
+    "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    "?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56"
+    "&klt=101&fqt=1&beg={beg}&end={end}"
+)
+
+
+def fetch_em(secid, n=N_DAYS_DEFAULT):
+    """东财日 K（前复权）取收盘价；作为 sina/tx 的降级源。"""
+    end = datetime.now().strftime("%Y%m%d")
+    beg = (datetime.now() - timedelta(days=int(n * 1.5) + 30)).strftime("%Y%m%d")
+    raw = _http_get(_EM_KLINE_URL.format(secid=secid, beg=beg, end=end),
+                    referer="https://quote.eastmoney.com/", timeout=25)
+    data = (json.loads(raw) or {}).get("data") or {}
+    out = {}
+    for kl in data.get("klines") or []:
+        parts = kl.split(",")
+        if len(parts) >= 3 and parts[2]:
+            try:
+                out[parts[0]] = float(parts[2])
+            except ValueError:
+                continue
+    return out
+
+
+_YAHOO_CHART_URL = (
+    "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+    "?period1={p1}&period2={p2}&interval=1d"
+)
+
+
+def fetch_yahoo_chart(symbol, n=N_DAYS_DEFAULT):
+    """Yahoo Finance chart API 日收盘价（ARM IP 可达；东财 155.NDIA 在 ARM 被断连时的兜底）。"""
+    p1 = int((datetime.now() - timedelta(days=int(n * 1.5) + 30)).timestamp())
+    p2 = int(datetime.now().timestamp())
+    raw = _http_get(_YAHOO_CHART_URL.format(symbol=symbol, p1=p1, p2=p2),
+                    referer="https://finance.yahoo.com/", timeout=25)
+    res = ((json.loads(raw) or {}).get("chart") or {}).get("result") or []
+    if not res:
+        return {}
+    obj = res[0]
+    ts = obj.get("timestamp") or []
+    closes = ((obj.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    out = {}
+    for t, px in zip(ts, closes):
+        if px is None:
+            continue
+        try:
+            out[datetime.utcfromtimestamp(t).strftime("%Y-%m-%d")] = float(px)
+        except (ValueError, OSError, OverflowError):
+            continue
+    return out
+
+
 def fetch_symbol(symbol, n=N_DAYS_DEFAULT):
-    src, code = SOURCES[symbol]
-    if src == "tx":
-        # 腾讯接口：美股/伦敦统一走 usfqkline，港股单独走 hkfqkline
-        kind = "hk" if code.startswith("hk") else "us"
-        return fetch_tx(code, kind=kind, n=n)
-    if src == "sina":
-        return fetch_sina(code, n=n)
-    if src == "six":
-        return fetch_six(code, n=n)
-    if src == "jp":
-        return fetch_yahoo_jp(code, n=n)
-    raise ValueError(f"未知 source: {src}")
+    """按 SOURCES 顺序取第一个成功的源；元组=单源，列表=多源降级。"""
+    cfg = SOURCES[symbol]
+    candidates = cfg if isinstance(cfg, list) else [cfg]
+    last_err = None
+    for src, code in candidates:
+        try:
+            if src == "tx":
+                kind = "hk" if code.startswith("hk") else "us"
+                return fetch_tx(code, kind=kind, n=n)
+            if src == "sina":
+                return fetch_sina(code, n=n)
+            if src == "six":
+                return fetch_six(code, n=n)
+            if src == "jp":
+                return fetch_yahoo_jp(code, n=n)
+            if src == "em":
+                return fetch_em(code, n=n)
+            if src == "yh":
+                return fetch_yahoo_chart(code, n=n)
+            raise ValueError("未知 source: %s" % src)
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+    raise last_err if last_err else RuntimeError("无可用源: %s" % symbol)
 
 
 # ---------- 数据库 ----------
