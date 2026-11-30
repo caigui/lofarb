@@ -1455,7 +1455,9 @@ class HoldingService:
         与原油 get_realtime_valuation 平行、同一前端卡片复用：
           - 分母 = 本地 unified_fund_history.holding_static_val（ARM 通用引擎 get_recalc_history 落库、
             本机 pull_oil_static_from_arm 拉回，与原油同一条链）；
-          - 实时源 = gift_nifty_quotes 最新快照（ARM cron 每 5 分钟采，分钟级非 tick）；
+          - 实时源 = 本机 gift_nifty_quotes 中 source='ib_delayed_rt3' 的最新快照
+            （本机 8000 守护线程独立 clientId=92 走 IB 免费延迟 type3、每 5 分钟写；
+             延迟约 10~20 分钟，非 tick；🔴 不读旧 NiftyTrader 行——前收口径是错的）；
           - 🔴 不带 β（东哥 2026-11-28 定：先用 ×GIFT 涨跌，β 以后再讨论）。
 
         返回核心字段 hrv / base_date / base_nav / lof_price / gift_change_pct / status，
@@ -1470,9 +1472,11 @@ class HoldingService:
                 "WHERE fund_code=? AND holding_static_val IS NOT NULL AND date<? "
                 "ORDER BY date DESC LIMIT 1", (fund_code, datetime.now().strftime("%Y-%m-%d"))
             ).fetchone()
+            # 🔴 [2026-11-30 东哥拍板切源] 只读 IB 延迟流行，忽略 NiftyTrader 旧数据
+            # （旧源前收 25995.5 是错的，会导致 HRV 涨跌方向反；旧行保留仅作回滚）
             gift = conn.execute(
                 "SELECT quote_ts_bj, price, change_pct, delayed FROM gift_nifty_quotes "
-                "ORDER BY quote_ts_bj DESC LIMIT 1").fetchone()
+                "WHERE source='ib_delayed_rt3' ORDER BY quote_ts_bj DESC LIMIT 1").fetchone()
         finally:
             conn.close()
 
@@ -1506,7 +1510,7 @@ class HoldingService:
             "gift_expiry_date": gc["expiry_date"],
             "gift_contract_symbol": gc["symbol"],
             "valuation_kind": "india",
-            "caveat": "GIFT Nifty 连续报价分钟级快照（非 tick，近月自动切月）；HRV = T−1 持仓静态估值 ×(1+GIFT 当日涨跌)",
+            "caveat": "GIFT Nifty 连续报价 = IB 免费延迟流(type3, 约10~20分钟延迟, 每5分钟采样, 非tick)；HRV = T−1 持仓静态估值 ×(1+GIFT 当日涨跌)",
             "calc_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
