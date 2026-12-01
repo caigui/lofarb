@@ -404,13 +404,22 @@ def get_last_date(conn, symbol):
 
 
 def write_symbol(conn, symbol, prices):
-    """写入某 symbol 的价格序列；用 INSERT OR REPLACE 覆盖同日主键。"""
+    """[AI-2026-12-01 东哥拍板] 只补空缺、不覆盖已有行。
+
+    woody 权威价写在本机，sina/腾讯/em 回采样器若覆盖同日主键会污染基准价
+    （12-01 GLD 11-27=334.4 被覆盖成 334.26 事故）。表无 source 列 ⇒
+    已有有效价即视作 woody 权威，本采样器只补库中尚无的日期。
+    """
     if not prices:
         return 0
     ensure_table(conn)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     n = 0
     for dt in sorted(prices):
+        if conn.execute(
+            "SELECT 1 FROM usa_etf_daily_prices WHERE date=? AND symbol=? AND price > 0",
+            (dt, symbol)).fetchone():
+            continue
         conn.execute(
             "INSERT OR REPLACE INTO usa_etf_daily_prices (date, symbol, price, updated_at) "
             "VALUES (?, ?, ?, ?)",

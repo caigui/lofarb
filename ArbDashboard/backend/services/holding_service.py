@@ -408,6 +408,13 @@ POINT_BY_SYMBOL: Dict[str, str] = {
     "1699": "0230",
 }
 
+# [2026-12-01 东哥拍板] 「T-1 HRV@CL+BZ」新列里改用真实 BZ 冻点的腿。
+# 依据 etf_contract_exposure.variety='Brent' 的 symbol（BNO/BRNT/BRNG）；
+# 160723 三腿权重合计 19.23+13.86+5.15=38.24%，与群图讨论一致。
+# 🔴 CRUD 虽在 LSE 上市、POINT_BY_SYMBOL=1130，但穿透表 variety='WTI' ⇒ 新列仍用 CL。
+# ⚠️ 只做品种分类常量，绝不读 etf_contract_exposure 进 hsv/hrv（铁律：穿透配置只服务对冲）。
+BRENT_SYMBOLS = {"BNO", "BRNT", "BRNG"}
+
 # ---------------------------------------------------------------------------
 # 对冲穿透配置（etf_contract_exposure）：底层 ETF -> 实际持有合约月
 # ---------------------------------------------------------------------------
@@ -1365,6 +1372,29 @@ class HoldingService:
                 "err_pct": round(err * 100, 4) if err is not None else None,
                 "err_bp": round(err * 10000, 2) if err is not None else None,
             })
+        # [2026-11-30 东哥需求 / 12-01 按 holding_kind 分发] 附加历史 HRV 列（纯读本机库）
+        # 放在 reversed 之前：out 此刻为升序，方法内部自行按日期推 base。
+        # 🔴 oil→CL/BZ 四列；india→GIFT 专属两列（无 CL/BZ）；其他基金不显示 HRV 列。
+        kind = None
+        try:
+            ck = self._get_conn()
+            try:
+                ck_cols = {x[1] for x in ck.execute("PRAGMA table_info(unified_fund_list)")}
+                if "holding_kind" in ck_cols:
+                    kr = ck.execute(
+                        "SELECT holding_kind FROM unified_fund_list WHERE fund_code=?",
+                        (fund_code,)).fetchone()
+                    kind = kr[0] if kr else None
+            finally:
+                ck.close()
+        except Exception:
+            pass
+        for out_row in out:
+            out_row["hrv_kind"] = kind or None
+        if kind == "india":
+            self.get_historical_hrv_gift_rows(fund_code, out)
+        elif kind == "oil":
+            self.get_historical_hrv_1600_rows(fund_code, out)
         return {
             "fund_code": fund_code,
             "start": start,
@@ -1374,6 +1404,281 @@ class HoldingService:
             "source": "local",
             "error": None,
         }
+
+    def get_historical_hrv_1600_rows(self, fund_code: str, rows: List[Dict[str, Any]]) -> None:
+        """[2026-11-30 东哥需求] 就地给持仓静态估值历史每行附加「16:00 持仓 HRV」。
+
+        时间线（东哥定义）：
+          北京 T+1 05:00 = 美东 T 16:00 收盘，CL T 日 16:00 冻点价到手；
+          此刻同时可算 HSV(T)（10 只 ETF 的 T 日收盘价 + FX）与
+          HRV(T@16:00)（CL T 16:00 价 ÷ 上一完整采样日各腿冻点）；
+          两列都归属 T 行、都和当晚公布的 NAV(T) 核对。
+
+        公式（2026-11-30 东哥拍板：分子分母都用各腿自己的定盘时点冻点价，
+        不再是统一 CL@16:00；这是实测 MAE 0.572%→0.236% 的口径）：
+          base    = eff 之前最近的公约日（同合约三点齐全 + 伦敦/中国/日本有价）
+          point_i = POINT_BY_SYMBOL.get(s_i, "1600")
+                    # CRUD/BRNT→1130，1671/1699→0230，其余→1600
+          r_basket_norm = Σ (w_i/100 × (CL@point_i(eff) / CL@point_i(base) − 1)) × 100 / pos
+          r_fx          = usd_cny_mid(eff) / usd_cny_mid(base) − 1
+          HRV(T)        = HSV(base) × (1 + (pos/100) × ((1+r_basket_norm)×(1+r_fx) − 1))
+        缺时点回退：分子/分母各自缺 point_i 时回退该日 1600（与生产逐腿回退一致）。
+        💡 列名「T-1 HRV@CL」（东哥 12-01 改名）= 所有腿以 CL 冻点代理的基准口径；
+           @CL 指价格来源，不是时刻——分子仍按各腿自身定盘时点取价（CRUD/BRNT 11:30、
+           日本腿 02:30、其余 16:00），前端 tooltip 已写明。
+
+        边界（2026-11-30 东哥拍板）：
+          - 「公约日」= 美股 CL 三点齐 + 伦敦 CRUD.L/BRNT.L 有价 + 中国 NAV/HSV 落库；
+            501018 篮子含日本腿(1671/1699)时再加日本有价。遇任一市场假期，分子日和
+            base 都回退到最近的公约日（如感恩节 11-26 → 分子退 11-25、base 退 11-24），
+            该行 HRV 回填（数值与上一公约日行相同，误差%对各自 NAV 算），不再留空；
+          - 分子分母必须同合约：逐日优先取当天近月，冻点表无该合约 1600 时回退到
+            有数据的最早 CL 合约（11-19 前近月 2612 未采集，回退 CL2701）；
+          - 非 oil 基金（164824 印度走 GIFT）篮子无 CL 冻点 → 字段留 None；
+          - 纯本地只读：futures_freeze_prices / brent_freeze_prices 由 sync 从 ARM 拉回，
+            本方法不 SSH / 不写库 / 不改生产 /holding-realtime。
+
+        [2026-12-01 东哥拍板] 新增并行列「T-1 HRV@CL+BZ」（字段 hrv_bz）：
+          - Brent 腿 = BRENT_SYMBOLS（BNO/BRNT/BRNG，DB variety='Brent'），
+            分子与分母都改用 BZ 冻点（同腿同时点，缺则该腿回落 1600）；
+            非 Brent 腿仍用 CL，与旧列完全相同；
+          - eff/base/contract/FX/公式与旧列复用同一套，保证 A/B 严格可比；
+          - 🔴 任 Brent 腿在 base 或 eff 缺 BZ 冻点 ⇒ 整行新列 None（宁缺毋假）。
+            Brent 线 11-30 才启用、11-30 行的 base=11-27 无 BZ ⇒ 新列先留空，
+            12-02 起随 base 日有 BZ 自然出数；
+          - 旧列（hrv_1600 / hrv_err_pct）口径与数值完全不变。
+        """
+        for r in rows:
+            r.update(hrv_1600=None, hrv_err_pct=None, hrv_base_date=None,
+                     hrv_contract=None, hrv_eff_date=None, hrv_rolled=False,
+                     hrv_points_used=None,
+                     # [2026-12-01] 新列：Brent 腿用真实 BZ 冻点；base 或 eff 缺 BZ 则留空
+                     hrv_bz=None, hrv_bz_err_pct=None, hrv_bz_points_used=None,
+                     hrv_bz_legs=None, hrv_bz_missing=None)
+        if not rows:
+            return
+        try:
+            conn = self._get_conn()
+            try:
+                cols = {x[1] for x in conn.execute("PRAGMA table_info(unified_fund_list)")}
+                kind = None
+                if "holding_kind" in cols:
+                    kr = conn.execute(
+                        "SELECT holding_kind FROM unified_fund_list WHERE fund_code=?",
+                        (fund_code,)).fetchone()
+                    kind = kr[0] if kr else None
+                if kind != "oil":
+                    return  # 印度等非原油基金不走 CL 冻点口径
+                freeze: Dict[str, Dict[str, Dict[str, float]]] = {}
+                for sym, dt, pt, price in conn.execute(
+                    "SELECT symbol, trade_date, point, price FROM futures_freeze_prices "
+                    "WHERE price IS NOT NULL AND price > 0"
+                ).fetchall():
+                    freeze.setdefault(sym, {}).setdefault(dt, {})[pt] = float(price)
+                fx = {x[0]: float(x[1]) for x in conn.execute(
+                    "SELECT date, usd_cny_mid FROM exchange_rate "
+                    "WHERE usd_cny_mid IS NOT NULL AND usd_cny_mid > 0"
+                ).fetchall()}
+                # [2026-11-30] 公约日用：伦敦 LSE / 日本 ETF 的实际有价日期集合
+                # 原油三基金篮子里的原油 ETF 在美股上市，但伦敦 CRUD.L/BRNT.L 与日本
+                # 1671/1699 是同篮子标的的异地份额；基金公司 NAV 取各市场当日收盘价，
+                # 任一市场休市日不可当基准。用 usa_etf_daily_prices 的真实落库行判活。
+                mkt_dates: Dict[str, set] = {}
+                try:
+                    for sym in ("CRUD.L", "BRNT.L", "1671", "1699"):
+                        mkt_dates[sym] = {x[0] for x in conn.execute(
+                            "SELECT DISTINCT date FROM usa_etf_daily_prices "
+                            "WHERE symbol=? AND price IS NOT NULL AND price>0", (sym,)
+                        ).fetchall()}
+                except Exception:
+                    pass  # 表/字段缺失时退化：这些市场不参与公约日校验（老库兼容）
+                # [2026-12-01] Brent 独立线：本机 brent_freeze_prices（表可能尚未同步）。
+                # 只读 symbol='BZ'；base/eff 任一日缺该腿时点的 BZ 冻点 → 新列留空。
+                bz_freeze: Dict[str, Dict[str, float]] = {}
+                try:
+                    for dt, pt, price in conn.execute(
+                        "SELECT trade_date, point, price FROM brent_freeze_prices "
+                        "WHERE price IS NOT NULL AND price > 0 AND symbol='BZ'"
+                    ).fetchall():
+                        bz_freeze.setdefault(dt, {})[pt] = float(price)
+                except Exception:
+                    pass  # 本机尚未同步 Brent 表 → 新列全空（宁缺毋假）
+            finally:
+                conn.close()
+        except Exception as e:
+            logger.warning("get_historical_hrv_1600_rows 读本地冻点失败: %s", e)
+            return
+
+        periods = self._load_period_weights(fund_code)
+        if not periods or not freeze:
+            return
+        hsv_map = {r["date"]: r["holding_static_val"] for r in rows
+                   if r.get("holding_static_val") is not None}
+        all_cl = sorted(freeze.keys())
+        dates_asc = sorted(hsv_map)
+        # [2026-11-30 东哥拍板] 公约日 = 美股 CL 三点齐 + 伦敦有价 + 中国 NAV/HSV 落库
+        # + 日本有价（篮子含 1671/1699 的基金才要求）。遇任一市场假期，分子/base 都
+        # 回退到最近公约日，假日行回填上一公约日的 HRV 值。
+        # 日本腿判定只看最新报告期篮子（不能用历史并集：160723 旧期含日本腿，
+        # Q3 已剔除；按并集会把 160723 误判成含日本，导致日本假期被错误回退）
+        _latest_w = (periods[-1].get("weights") or {}) if periods else {}
+        has_japan = bool({"1671", "1699"} & set(_latest_w))
+        common_dates = []
+        for bd in dates_asc:
+            # CL 三点齐：当日任一有冻点的 CL 合约三点齐全即可（只看市场是否开门）
+            if not any(all(p in freeze[s].get(bd, {}) for p in FREEZE_POINTS)
+                       for s in all_cl):
+                continue
+            if "CRUD.L" in mkt_dates and bd not in mkt_dates["CRUD.L"]:
+                continue  # 伦敦休市
+            if "BRNT.L" in mkt_dates and bd not in mkt_dates["BRNT.L"]:
+                continue  # 伦敦休市
+            if has_japan:
+                if "1671" in mkt_dates and bd not in mkt_dates["1671"]:
+                    continue  # 日本休市
+                if "1699" in mkt_dates and bd not in mkt_dates["1699"]:
+                    continue
+            common_dates.append(bd)
+        if not common_dates:
+            return
+
+        for row in rows:
+            d = row["date"]
+            # 1) 有效分子日 eff：d 若是公约日就用 d，否则回退到 d 之前最近公约日
+            eff = d if d in common_dates else next(
+                (cd for cd in reversed(common_dates) if cd < d), None)
+            if not eff:
+                continue
+            # 2) 选合约：eff 日近月优先，无 1600 冻点则回退到有数据的最早 CL 合约
+            try:
+                near = ["CL" + m for m in get_active_cl_contracts(_date.fromisoformat(eff))]
+            except Exception:
+                near = []
+            cl_sym = next((s for s in near + all_cl
+                           if s in freeze and freeze[s].get(eff, {}).get("1600")), None)
+            if not cl_sym:
+                continue
+            # 3) base = eff 之前最近的公约日（美股/伦敦/中国/日本都开门）
+            earlier = [bd for bd in common_dates if bd < eff
+                       and all(p in freeze[cl_sym].get(bd, {}) for p in FREEZE_POINTS)]
+            if not earlier:
+                continue
+            base = earlier[-1]
+            per = self._pick_period(periods, base)
+            if per is None or not per.get("weights") or not per.get("total"):
+                continue
+            basket, pos_pct = per["weights"], per["total"]
+            # [2026-11-30 东哥拍板] 分子不再统一 1600：逐腿按自己的定盘时点取价，
+            # 分母同腿同时点（缺则该腿分子分母各自回退 1600，保证同点对比）。
+            # 实测 MAE 0.572%→0.236%、RMSE 0.703%→0.312%（统一 16:00 会多算
+            # CRUD/BRNT 的 11:30→16:00 那段）。
+            contrib = 0.0
+            pts_used: set = set()
+            # [2026-12-01 东哥拍板] 新列并行的 BZ 口径：仅 Brent 腿（BNO/BRNT/BRNG）
+            # 把分子分母从 CL 换成 BZ 冻点；其余腿沿用 CL。任 Brent 腿缺 base/eff
+            # 冻点 → 整行新列留空（宁缺毋假；Brent 线 11-30 起采，base=11-27 无价）。
+            contrib_bz = 0.0
+            pts_bz_used: set = set()
+            bz_legs: List[str] = []
+            bz_missing: List[str] = []
+            for s, w in basket.items():
+                pt = POINT_BY_SYMBOL.get(s, "1600")
+                fp = freeze[cl_sym][base].get(pt) or freeze[cl_sym][base].get("1600")
+                fn = freeze[cl_sym][eff].get(pt) or freeze[cl_sym][eff].get("1600")
+                if fp and fn:
+                    contrib += (w / 100.0) * (fn / fp - 1.0)
+                    pts_used.add(pt)
+                if s in BRENT_SYMBOLS:
+                    bp = bz_freeze.get(base, {}).get(pt) or bz_freeze.get(base, {}).get("1600")
+                    bn = bz_freeze.get(eff, {}).get(pt) or bz_freeze.get(eff, {}).get("1600")
+                    if bp and bn:
+                        contrib_bz += (w / 100.0) * (bn / bp - 1.0)
+                        pts_bz_used.add(pt)
+                        bz_legs.append(s)
+                    else:
+                        bz_missing.append(s)
+                elif fp and fn:
+                    contrib_bz += (w / 100.0) * (fn / fp - 1.0)
+            point_label = {"0230": "02:30", "1130": "11:30", "1430": "14:30", "1600": "16:00"}
+            points_used_str = "+".join(point_label.get(p, p) for p in sorted(pts_used)) if pts_used else None
+            points_bz_str = "+".join(point_label.get(p, p) for p in sorted(pts_bz_used)) if pts_bz_used else None
+            r_basket = contrib * 100.0 / pos_pct
+            r_basket_bz = None if bz_missing else contrib_bz * 100.0 / pos_pct
+            fx0, fx1 = fx.get(base), fx.get(eff)
+            r_fx = (fx1 / fx0 - 1.0) if (fx0 and fx1 and fx0 > 0) else 0.0
+            total = (pos_pct / 100.0) * ((1.0 + r_basket) * (1.0 + r_fx) - 1.0)
+            hrv = hsv_map[base] * (1.0 + total)
+            hrv_bz = None
+            if r_basket_bz is not None:
+                total_bz = (pos_pct / 100.0) * ((1.0 + r_basket_bz) * (1.0 + r_fx) - 1.0)
+                hrv_bz = hsv_map[base] * (1.0 + total_bz)
+            nav = row.get("official_nav")
+            row.update(
+                hrv_1600=round(hrv, 6),
+                hrv_err_pct=round((hrv / nav - 1.0) * 100.0, 4) if nav else None,
+                hrv_base_date=base,
+                hrv_contract=cl_sym,
+                hrv_eff_date=eff,
+                hrv_points_used=points_used_str,
+                hrv_rolled=(eff != d),  # 假日行已回退到上一公约日的分子/base
+                hrv_bz=round(hrv_bz, 6) if hrv_bz is not None else None,
+                hrv_bz_err_pct=round((hrv_bz / nav - 1.0) * 100.0, 4) if (hrv_bz is not None and nav) else None,
+                hrv_bz_points_used=points_bz_str,
+                hrv_bz_legs=",".join(bz_legs) if bz_legs else None,
+                hrv_bz_missing=",".join(bz_missing) if bz_missing else None,
+            )
+
+    # [2026-12-01 东哥拍板] 印度基金专属历史 HRV 列（164824）：不存在 CL/BZ，走 GIFT Nifty。
+    # 与生产 get_realtime_valuation_india 严格同式：HRV = HSV(base) × (1 + GIFT当日涨跌%/100)。
+    #   base = eff 之前最近有 HSV 的行（不需要 base 日有 GIFT 价——因为用的是当日涨跌幅比值）；
+    #   GIFT 当日涨跌 = 每日最后一条 source='ib_delayed_rt3' 快照的 change_pct（IB 免费延迟）。
+    # 数据边界：采集器 11-28 才起，早期行无 GIFT ⇒ 留空（宁缺毋假）。
+    def get_historical_hrv_gift_rows(self, fund_code: str, rows: List[Dict[str, Any]]) -> None:
+        for r in rows:
+            r.update(hrv_kind="india", hrv_gift=None, hrv_gift_err_pct=None,
+                     hrv_gift_base_date=None, hrv_gift_eff_date=None, hrv_gift_pct=None)
+        if not rows:
+            return
+        try:
+            conn = self._get_conn()
+            try:
+                gift: Dict[str, tuple] = {}
+                for dt, pct, price, ts in conn.execute(
+                    "SELECT substr(quote_ts_bj,1,10), change_pct, price, quote_ts_bj "
+                    "FROM gift_nifty_quotes WHERE source='ib_delayed_rt3' "
+                    "AND change_pct IS NOT NULL ORDER BY quote_ts_bj ASC"
+                ).fetchall():
+                    gift[dt] = (float(pct), float(price) if price is not None else None, ts)
+            finally:
+                conn.close()
+        except Exception as e:
+            logger.warning("get_historical_hrv_gift_rows 读 GIFT 报价失败: %s", e)
+            return
+        if not gift:
+            return
+        hsv_map = {r["date"]: r["holding_static_val"] for r in rows
+                   if r.get("holding_static_val") is not None}
+        dates_asc = sorted(hsv_map)
+        gift_dates = sorted(gift)
+        for row in rows:
+            d = row["date"]
+            eff = d if d in gift else next((g for g in reversed(gift_dates) if g < d), None)
+            if not eff:
+                continue
+            earlier = [h for h in dates_asc if h < eff]
+            if not earlier:
+                continue
+            base = earlier[-1]
+            pct = gift[eff][0]
+            hrv = hsv_map[base] * (1.0 + pct / 100.0)
+            nav = row.get("official_nav")
+            row.update(
+                hrv_gift=round(hrv, 6),
+                hrv_gift_err_pct=round((hrv / nav - 1.0) * 100.0, 4) if nav else None,
+                hrv_gift_base_date=base,
+                hrv_gift_eff_date=eff,
+                hrv_gift_pct=round(pct, 4),
+            )
 
     # [AI-2026-09-21] 手喂外盘 ETF 收盘价：写 usa_etf_daily_prices 并重算持仓静态估值。
     # 红线（东哥 2026-09-18 立规）由调用方（main.py 路由）做 hard 校验：trade_date 必须 < 今天
@@ -1526,7 +1831,7 @@ class HoldingService:
         自 2026-09-15 起同时计算多个合约（近月 +1，如 9 月 → 2611/2612）的估值：
           - 每个合约各自取本地 futures_freeze_prices 的冻结价作分母（symbol='CL{合约}'）；
             每条腿按 POINT_BY_SYMBOL 取自己定盘时刻的点（缺则该腿回落 1600）；
-          - 分子实时抓对应合约新浪 hf_CL{合约}（与冻结采样合约严格一致）；
+          - 分子实时抓对应合约价（2026-12-01 起 IB MCL Level1 优先、失败回退新浪 hf_CL；与冻结采样合约严格一致）；
           - LOF 实时价 / 实时美元人民币为各合约共用输入（与实际基金、汇率相关，与合约无关）。
         返回结构含 contracts:{ '2611':{...}, '2612':{...} }，
         前端可任选一个作对冲基准并对比精度。
@@ -1690,7 +1995,7 @@ class HoldingService:
         """对单个合约（如 '2610' 近月 / '2611' +1 / '2612' +2）计算完整估值。
 
         分母取本地 futures_freeze_prices 中 symbol='CL{contract}' 的冻结价；
-        分子实时抓新浪 hf_CL{contract}。其余（base_nav/篮子/fx_point/lof_price/fx_now）与合约无关，由调用方传入。
+        分子实时抓对应合约价（IB MCL Level1 优先、失败回退新浪 hf_CL{contract}）。其余（base_nav/篮子/fx_point/lof_price/fx_now）与合约无关，由调用方传入。
         必需三点（FREEZE_POINTS）缺失返回 status='freeze_incomplete'，不兜底；
         可选增强点（EXTRA_POINTS，如 0230）缺失时该腿回落 1600，不算缺失、不报错。
         """
@@ -1793,8 +2098,8 @@ class HoldingService:
             "cl_now": round(cl_now, 4),
             "cl_time": cl_time,
             "cl_symbol": sym,
-            "cl_contract_name": f"CL {contract[2:]}月 (hf_CL{contract})",
-            "cl_contract_note": f"新浪 hf_CL{contract} 为 WTI {contract[2:]}月合约，与 ARM 三时点冻结采样合约一致",
+            "cl_contract_name": f"MCL {contract[2:]}月 (IB实时/sina回退)",
+            "cl_contract_note": f"WTI {contract[2:]}月合约：优先 IB MCL Level1 实时（与实盘对冲标的同品种），失败回退新浪 hf_CL{contract}；与 ARM 三时点冻结采样合约一致",
             "freeze_trade_date": freeze["1600"]["trade_date"],
             "freeze_points": {
                 # [2026-09-26] 输出含可选增强点（0230，前端冻结价矩阵逐行展示采样是否生效）
@@ -2044,15 +2349,32 @@ class HoldingService:
                 return f"{dt} {tm}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt) else tm
         return ""
 
+    # ── [2026-12-01 东哥定] MCL 实时行情切换：IB Level1 优先，失败回退新浪 ──
+    #  东哥当日买了 NYMEX 实时(含 MCL)、未买 COMEX(MGC 无实时)。本基金群实盘对冲全用 MCL，
+    #  故所有"实时 CL/MCL 价"取价点统一优先走 IB 常驻行情(services.ib_mcl_quote, clientId=96)；
+    #  IB 未连/无 tick/非实时模式 → 回退原新浪 hf_CL 延迟价并打 warning，绝不因行情故障留空估值。
+    #  🔴 冻结采样(cl_freeze_sampler.fetch_cl)是历史基准价存档，不在此列，永不切实时。
+    @staticmethod
+    def _ib_mcl_levels(contract: str):
+        """IB MCL 实时三档 (last,bid,ask,time)；不可用返回 None（由调用方回退新浪）。"""
+        try:
+            from services.ib_mcl_quote import get_levels as _ib_levels
+            return _ib_levels(contract)
+        except Exception as e:
+            logger.warning(f"[MCL实时] IB取价不可用({contract})，回退新浪: {str(e)[:120]}")
+            return None
+
     @staticmethod
     def _fetch_cl_realtime(contract: str, max_retry: int = 3) -> Any:
-        """实时抓指定远月合约 CL(WTI) 价（新浪 hf_CL{contract}，如 hf_CL2611）。与 cl_freeze_sampler.fetch_cl 同源。
+        """实时抓指定远月合约价（IB MCL Level1 优先 → 新浪 hf_CL{contract} 回退）。
 
-        [2026-09-22 加固] 加 3 次重试 + 短退避：美股盘中 Sina hf_ 期货源偶有瞬时抖动，
-        单次超时/空响应不应导致 cl_now=None、估值直接报错。
+        [2026-12-01 东哥定] 优先 IB 常驻行情的 LAST；失败回退新浪（保持原有重试加固）。
         ⚠️ 第一性原理（东哥铁律）：任何情况下绝不回退冻结价（92.027 等历史冻结值）顶替实时价——
-        真正取不到就显式抛错，由上层 status='cl_fetch_failed' 拒绝估值（宁可无估值，绝不用旧价）。
+        真正两路都取不到就显式抛错，由上层 status='cl_fetch_failed' 拒绝估值（宁可无估值，绝不用旧价）。
         """
+        ib = HoldingService._ib_mcl_levels(contract)
+        if ib:
+            return ib[0], ib[3]
         import re
         import time
         import urllib.request
@@ -2106,10 +2428,11 @@ class HoldingService:
 
     @staticmethod
     def fetch_cl_quote_levels(contract: str, ttl_s: float = 2.0, max_retry: int = 3):
-        """一次新浪 hf_CL{contract} 取回 (last, bid, ask, quote_time)。
+        """一次取回 (last, bid, ask, quote_time)：IB MCL Level1 实时优先，失败回退新浪 hf_CL。
 
         ttl_s=2 仅为合并同一轮内 safe/peg 两次调用；小于前端 5s 轮询，
         不缓存跨轮旧价。失败不写缓存、照常抛错（宁缺毋假）。
+        [2026-12-01] IB 常驻行情自身维护 tick 内存(毫秒级)，替代短连接 3~4s 开销。
         """
         import time as _t
         now = _t.monotonic()
@@ -2118,6 +2441,11 @@ class HoldingService:
             hit = HoldingService._CL_LEVELS_CACHE.get(contract)
             if hit and now - hit[0] < ttl_s:
                 return hit[1]
+        ib = HoldingService._ib_mcl_levels(contract)
+        if ib:
+            with lock:
+                HoldingService._CL_LEVELS_CACHE[contract] = (_t.monotonic(), ib)
+            return ib
         import re
         import urllib.request
         code = "hf_CL" + contract
@@ -2230,6 +2558,27 @@ class HoldingService:
                 symbol      TEXT NOT NULL,
                 price       REAL NOT NULL,
                 src         TEXT NOT NULL DEFAULT 'sina',
+                fetched_at  TEXT NOT NULL,
+                UNIQUE(trade_date, point, symbol)
+            )
+            """
+        )
+
+    @staticmethod
+    def _ensure_brent_table(conn) -> None:
+        """确保本地 brent_freeze_prices 表存在（与 ARM brent_freeze_sampler 同结构）。
+
+        [2026-12-01] 独立新表，绝不写 futures_freeze_prices 一行。
+        """
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS brent_freeze_prices (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_date  TEXT NOT NULL,
+                point       TEXT NOT NULL,
+                symbol      TEXT NOT NULL,
+                price       REAL NOT NULL,
+                src         TEXT NOT NULL DEFAULT 'sina_hf_OIL',
                 fetched_at  TEXT NOT NULL,
                 UNIQUE(trade_date, point, symbol)
             )
@@ -2355,7 +2704,10 @@ class HoldingService:
         全表镜像：ARM 上 usa-etf-history.timer 每日增量累积（截至昨日北京时间），
         本地只在用户点按钮时把 ARM 整张表拉回，因此"停用 N 天后点一次"会补齐这 N 天
         （以及此前任何缺失）的全部历史，不存在 90 天窗口漏数据的问题。
-        用 INSERT OR REPLACE 按 (date, symbol) 覆盖交集，本地更长历史的行不会被删。
+        [AI-2026-12-01 东哥拍板] 只补空缺、不覆盖本地已有行：woody 权威价写在本机
+        （arbcore/fetchers/woody_api_service.py），ARM 表是 sina/VPS 链路，反向覆盖会污染
+        （12-01 GLD 11-27=334.4 被覆盖成 334.26 事故）。表无 source 列 ⇒ 本地已有有效价
+        即视作 woody 权威，ARM 只补本机缺的 (date, symbol)。本地更长历史的行不会被删。
         失败就地返回 dict，绝不抛异常。
         """
         import json
@@ -2391,8 +2743,15 @@ class HoldingService:
             try:
                 self._ensure_usa_etf_table(conn)
                 n = 0
+                skipped = 0
                 for r in rows:
                     date, symbol, price, netvalue, updated_at = r
+                    # woody 权威优先：本地已有有效价则跳过，ARM 只补空缺
+                    if conn.execute(
+                        "SELECT 1 FROM usa_etf_daily_prices WHERE date=? AND symbol=? AND price > 0",
+                        (date, symbol)).fetchone():
+                        skipped += 1
+                        continue
                     conn.execute(
                         "INSERT OR REPLACE INTO usa_etf_daily_prices "
                         "(date, symbol, price, netvalue, updated_at) "
@@ -2413,7 +2772,7 @@ class HoldingService:
                 total, first, last = cur.fetchone()
             finally:
                 conn.close()
-            message = f"从 ARM 同步 {n} 条；本地现有 {total} 条（{first}~{last}）"
+            message = f"从 ARM 新增 {n} 条、跳过已有权威价 {skipped} 条；本地现有 {total} 条（{first}~{last}）"
             if fallback.get("filled"):
                 message += f"；本地补抓 {len(fallback['filled'])} 只（{fallback['reference_date']}）"
             if fallback.get("still_missing"):
@@ -2745,7 +3104,73 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
                 conn.commit()
             finally:
                 conn.close()
-            return {"status": "ok", "updated": n, "message": f"同步 {n} 条"}
+            result = {"status": "ok", "updated": n, "message": f"同步 {n} 条"}
+            # [2026-12-01] 同一次同步顺带拉 Brent 独立线；失败只影响新列，不动 CL 结果
+            try:
+                result["brent"] = self.sync_brent_freeze_from_arm()
+            except Exception as e:
+                result["brent"] = {"status": "error", "message": str(e)[:200]}
+            return result
+        except subprocess.TimeoutExpired:
+            return {"status": "error", "message": "SSH 超时（arm 不可达）"}
+        except Exception as e:
+            return {"status": "error", "message": str(e)[:300]}
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except Exception:
+                    pass
+
+    def sync_brent_freeze_from_arm(self) -> Dict[str, Any]:
+        """[2026-12-01] 从 ARM 拉 brent_freeze_prices 到本地库（独立线，不碰 CL 表）。
+
+        与 sync_futures_freeze_from_arm 同构，只是换表名/源标注。失败就地返回 dict，
+        绝不抛异常——Brent 线是实验观察线，不可影响既有 CL 估值链。
+        """
+        import json
+        import os
+        import subprocess
+        import tempfile
+        remote_script = (
+            "import sqlite3, json\n"
+            "c = sqlite3.connect('/home/ubuntu/arbtest/database/arb_master.db')\n"
+            "rows = c.execute(\"SELECT trade_date, point, symbol, price, src, fetched_at "
+            "FROM brent_freeze_prices ORDER BY trade_date, point, symbol\").fetchall()\n"
+            "print(json.dumps(rows))\n"
+        )
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+                f.write(remote_script)
+                tmp = f.name
+            cmd = 'ssh -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o BatchMode=yes arm "python3 -"'
+            proc = subprocess.run(cmd, shell=True, stdin=open(tmp, "r", encoding="utf-8"),
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+            if proc.returncode != 0:
+                return {"status": "error",
+                        "message": f"SSH 查询 ARM 失败: {(proc.stderr or proc.stdout or '').strip()[:300]}"}
+            out = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
+            rows = json.loads(out)
+            conn = self._get_conn()
+            try:
+                self._ensure_brent_table(conn)
+                # 与 CL 同口径：ARM 只保留近 30 天，本地同步前清空保持一致
+                conn.execute("DELETE FROM brent_freeze_prices")
+                n = 0
+                for r in rows:
+                    conn.execute(
+                        "INSERT INTO brent_freeze_prices "
+                        "(trade_date, point, symbol, price, src, fetched_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        tuple(r),
+                    )
+                    n += 1
+                conn.commit()
+            finally:
+                conn.close()
+            return {"status": "ok", "updated": n,
+                    "message": f"同步 Brent {n} 条" if n else "ARM 暂无 brent_freeze_prices 数据"}
         except subprocess.TimeoutExpired:
             return {"status": "error", "message": "SSH 超时（arm 不可达）"}
         except Exception as e:

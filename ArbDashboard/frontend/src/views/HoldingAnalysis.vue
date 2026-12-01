@@ -236,7 +236,7 @@
           <template #header>
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
               <div style="display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;">
-                <div style="font-size: 14px; font-weight: bold; white-space: nowrap;">持仓静态估值（7-1 至今）</div>
+                <div style="font-size: 14px; font-weight: bold; white-space: nowrap;">持仓静态估值HSV 和 实时估值HRV（7-1 至今）</div>
                 <div style="font-size: 11px; color: #94a3b8; line-height: 1.35;">
                   <div>T-1估值(D) = T-2净值 × (1 + Σᵢ 占净值ᵢ × 人民币口径涨跌ᵢ)</div>
                   <div>人民币口径涨跌ᵢ = (1 + 标的涨跌ᵢ[前复权]) × (1 + 汇率涨跌ᵢ) − 1</div>
@@ -1395,7 +1395,10 @@ const holdingColumns: DataTableColumns<any> = [
 // [AI-2026-09-11] 持仓静态估值弹窗表：列 = 日期 / 官方净值 / 静态估值 / 误差%，涨跌幅等移入展开行
 // [AI-2026-10-06] 展开行升级为「季报持仓还原六腿表」（见 renderExpand）；数据取自 row.weights/etf_prev/etf_prices/fx_detail。
 
-const recalcColumns: DataTableColumns<any> = [
+// [2026-12-01 东哥拍板] HRV 列按 holding_kind 分发：oil→CL/BZ 四列；india→GIFT 专属两列。
+const recalcColumns = computed<DataTableColumns<any>>(() => {
+  const kind = recalcRows.value?.[0]?.hrv_kind
+  const cols: DataTableColumns<any> = [
   {
     type: 'expand',
       renderExpand: (row: any) => {
@@ -1508,7 +1511,86 @@ const recalcColumns: DataTableColumns<any> = [
     const mark = row.fill_warning ? ' ⚠️' : (row.carried_forward ? ' 🔸' : '')
     return h('span', { style: `font-weight: 600; color: ${color};` }, `${row.err_pct >= 0 ? '+' : ''}${row.err_pct.toFixed(2)}%${mark}`)
   }},
-]
+  ]
+  if (kind === 'india') {
+    // [2026-12-01 东哥拍板] 印度基金 164824 专属：不存在 CL/BZ，只有 GIFT Nifty 口径
+    cols.push(
+      { title: 'T-1 HRV@GIFT', key: 'hrv_gift', width: 128, align: 'right', render(row: any) {
+        if (row.hrv_gift == null) {
+          return h('span', {
+            style: 'color: #94a3b8;',
+            title: '当日 GIFT Nifty 报价未入库，留空（宁缺毋假）',
+          }, '—')
+        }
+        const tip = `口径：T-1 持仓静态估值 × (1 + GIFT Nifty 当日涨跌%)\n`
+          + `base=${row.hrv_gift_base_date || '-'}（HSV 基准日）· eff=${row.hrv_gift_eff_date || '-'}\n`
+          + `GIFT 当日涨跌=${row.hrv_gift_pct != null ? row.hrv_gift_pct.toFixed(4) + '%' : '-'}（IB 延迟源 ib_delayed_rt3）\n`
+          + `与顶部实时估值卡片同源；印度基金无 CL/BZ 原油腿`
+        return h('span', { title: tip }, row.hrv_gift.toFixed(4))
+      }},
+      { title: 'HRV-GIFT 误差%', key: 'hrv_gift_err_pct', width: 118, align: 'right', render(row: any) {
+        if (row.hrv_gift_err_pct == null) return h('span', { style: 'color: #94a3b8;' }, '—')
+        const color = row.hrv_gift_err_pct >= 0 ? '#dc2626' : '#16a34a'
+        return h('span', { style: `font-weight: 600; color: ${color};` },
+          `${row.hrv_gift_err_pct >= 0 ? '+' : ''}${row.hrv_gift_err_pct.toFixed(2)}%`)
+      }},
+    )
+  } else if (kind === 'oil') {
+    cols.push(
+      // [2026-12-01 东哥拍板] 第一列改名「T-1 HRV@CL」= 全部腿都用 CL 冻点代理的基准口径；
+  // 新列「T-1 HRV@CL+BZ」= Brent 腿(BNO/BRNT/BRNG)改用真实 BZ 冻点，其余腿不变。
+  // 列名「@CL」指价格来源，不是时刻；分子仍按各腿自身定盘时点取价。
+  // 公约日 = 美股CL冻点齐 + 伦敦有价 + 中国NAV/HSV；501018 含日本腿再加日本有价。
+  // 假日行（如感恩节 11-26）分子/base 回退到上一公约日回填，带 🔁；印度基金不适用。
+  { title: 'T-1 HRV@CL', key: 'hrv_1600', width: 122, align: 'right', render(row: any) {
+    if (row.hrv_1600 == null) return h('span', { style: 'color: #94a3b8;' }, '—')
+    const roll = row.hrv_rolled ? ' 🔁' : ''
+    const pts = row.hrv_points_used || '—'
+    const head = row.hrv_rolled
+      ? `假日回填：分子/base 回退到 ${row.hrv_eff_date || '-'}（上一公约日）\n`
+      : ''
+    const tip = head
+      + `口径：全部腿均以 CL 冻点代理（A/B 对照基准）；@CL 指价格来源，不是时刻\n`
+      + `分子：${row.hrv_contract || '-'} 各腿按自身定盘时点取价（CRUD/BRNT@11:30 · 其余@16:00 · 日本腿1671/1699@02:30）\n`
+      + `本行实际用到时点：${pts}\n`
+      + `base=${row.hrv_base_date || '-'}（上一公约日 HSV）· 分母=同合约同腿时点冻点价`
+    return h('span', { title: tip }, row.hrv_1600.toFixed(4) + roll)
+  }},
+  { title: 'HRV-CL 误差%', key: 'hrv_err_pct', width: 110, align: 'right', render(row: any) {
+    if (row.hrv_err_pct == null) return h('span', { style: 'color: #94a3b8;' }, '—')
+    const color = row.hrv_err_pct >= 0 ? '#dc2626' : '#16a34a'
+    return h('span', { style: `font-weight: 600; color: ${color};` },
+      `${row.hrv_err_pct >= 0 ? '+' : ''}${row.hrv_err_pct.toFixed(2)}%`)
+  }},
+  // [2026-12-01 东哥拍板] 新增 A/B 对照列：Brent 腿(BNO/BRNT/BRNG)用真实 BZ 冻点，
+  // 其余腿与左列完全相同。严格同口径要求 base 和 eff 都有 BZ 冻点；任一腿缺则留空。
+  // Brent 线 11-30 起采，11-30 行的 base=11-27 无 BZ ⇒ 先留空，12-02 起自然出数。
+  { title: 'T-1 HRV@CL+BZ', key: 'hrv_bz', width: 138, align: 'right', render(row: any) {
+    if (row.hrv_bz == null) {
+      const reason = row.hrv_bz_missing
+        ? `base 或 eff 缺 BZ 冻点的腿：${row.hrv_bz_missing}`
+        : 'BZ 冻点尚未采到'
+      return h('span', {
+        style: 'color: #94a3b8;',
+        title: `留空原因：${reason}\nBrent 线 2026-11-30 起采；需 base 日也有 BZ 冻点才出数（宁缺毋假）`,
+      }, '—')
+    }
+    const roll = row.hrv_rolled ? ' 🔁' : ''
+    const tip = `口径：Brent 腿(${row.hrv_bz_legs || '-'})分子分母均用真实 BZ 冻点，其余腿仍用 CL\n`
+      + `BZ 实际用到时点：${row.hrv_bz_points_used || '-'}\n`
+      + `base=${row.hrv_base_date || '-'} · eff=${row.hrv_eff_date || '-'}（与左列相同，A/B 严格可比）`
+    return h('span', { title: tip }, row.hrv_bz.toFixed(4) + roll)
+  }},
+  { title: 'HRV-CL+BZ 误差%', key: 'hrv_bz_err_pct', width: 118, align: 'right', render(row: any) {
+    if (row.hrv_bz_err_pct == null) return h('span', { style: 'color: #94a3b8;' }, '—')
+    const color = row.hrv_bz_err_pct >= 0 ? '#dc2626' : '#16a34a'
+    return h('span', { style: `font-weight: 600; color: ${color};` },
+      `${row.hrv_bz_err_pct >= 0 ? '+' : ''}${row.hrv_bz_err_pct.toFixed(2)}%`)
+  }},
+    )
+  }
+  return cols
+})
 
 const loadPeriods = async () => {
   if (!fundCode.value) return
