@@ -53,7 +53,9 @@ SRC = "sina_hf_OIL"
 
 POINTS = {"0230": (2, 30), "1130": (11, 30), "1430": (14, 30), "1600": (16, 0)}
 POINT_LABEL = {"0230": "02:30", "1130": "11:30", "1430": "14:30", "1600": "16:00"}
-RETAIN_DAYS = 30              # 与 futures_freeze_prices 同口径，独立表自管
+# 🔴 [2026-12-02 东哥拍板] 与 futures_freeze_prices 同口径改全年保留
+# （原 30 天滚动作废；BZ 冻点是 Brent 腿 HRV 历史重算的依据）。
+FREEZE_KEEP_FROM = "2026-01-01"
 
 # Hermes 电报通道（与 cl_freeze_sampler 同账号，同环境变量注入）
 HERMES_BIN = "/home/ubuntu/.local/bin/hermes"
@@ -176,13 +178,12 @@ def write_row(db_path: str, trade_date: str, point: str, price: float,
             "price=excluded.price, src=excluded.src, fetched_at=excluded.fetched_at",
             (trade_date, point, SYMBOL, price, SRC, fetched_at),
         )
-        # 只清本表：保留最近 RETAIN_DAYS 天；绝不动 futures_freeze_prices
-        d = datetime.strptime(trade_date, "%Y-%m-%d").date()
-        cutoff = (d - timedelta(days=RETAIN_DAYS - 1)).strftime("%Y-%m-%d")
-        cur = conn.execute("DELETE FROM brent_freeze_prices WHERE trade_date < ?", (cutoff,))
+        # [2026-12-02 东哥拍板] 全年保留：只删 < 2026-01-01 的早期行；绝不动 futures_freeze_prices
+        cur = conn.execute("DELETE FROM brent_freeze_prices WHERE trade_date < ?",
+                           (FREEZE_KEEP_FROM,))
         if cur.rowcount:
             logging.getLogger("brent_freeze").info(
-                "清理本表旧冻结价 %d 条（cutoff=%s）", cur.rowcount, cutoff)
+                "清理本表旧冻结价 %d 条（保留 >= %s）", cur.rowcount, FREEZE_KEEP_FROM)
         conn.commit()
         return 1
     finally:

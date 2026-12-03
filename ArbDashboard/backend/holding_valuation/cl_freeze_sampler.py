@@ -31,8 +31,10 @@
   - 周末 + 2026 美股假日不采（0230 复用同一守卫，已知边界见 POINTS 上方注释）。
   - 落库 futures_freeze_prices(trade_date, point, symbol, price, src, fetched_at)，
     symbol 如 'CL2610'/'CL2611'/'CL2612'。
-  - 落库后按 RETAIN_DAYS（默认 30 天，见配置区）滚动保留，并清掉历史遗留的主力连续
-    symbol='CL' 及过期合约（不在当前活跃列表中的）。
+  - 落库后按 FREEZE_KEEP_FROM（2026-01-01，全年保留）滚动保留，并清掉历史遗留的
+    主力连续 symbol='CL'。🔴 [2026-12-02 东哥拍板] 不再删除过期月合约的历史行：
+    已摘牌合约的历史冻点是 HRV 历史重算 / 跟踪误差统计的唯一依据，删了就永久丢失。
+    到期守卫只拦"不再采样死合约"，不删已采到的历史。
   [2026-11-27 东哥拍板] 到期守卫：所有来源的合约（近月±1 / Brent 书 / WTI 敞口 /
     近月链起点）统一按 holding_service.cl_last_trading_day() 判到期，最后交易日已过
     就不采。此前近月链起点 hardcode「当月+1」没有守卫，CL2612 在 11-20 摘牌后仍被
@@ -87,12 +89,14 @@ SINA_REF = "https://finance.sina.com.cn"
 POINTS = {"0230": (2, 30), "1130": (11, 30), "1430": (14, 30), "1600": (16, 0)}
 POINT_LABEL = {"0230": "02:30", "1130": "11:30", "1430": "14:30", "1600": "16:00"}
 
-# 冻结价历史保留天数（含今天）。
-# [2026-09-15 东哥] 7 天 → 够做短期对比验证，但会让 §016 观察表的行在 7 天后
-#   失去可重算性（本机经 sync-freeze 全量替换后随之消失）。
-# [2026-10-01 东哥拍板] 7 天 → 30 天：给 hrv 误差观察（016）留足回填官方 NAV
-#   与重算的窗口。单日 4 时点 × 3 合约 ≈ 12 行 ⇒ 30 天约 360 行，体积可忽略。
-RETAIN_DAYS = 30
+# 冻结价历史保留下界。
+# [2026-09-15 东哥] 7 天；[2026-10-01 东哥拍板] 7 → 30 天（为 016 观察表留
+#   NAV 回填与重算窗口）。两者均已作废。
+# 🔴 [2026-12-02 东哥拍板] 改全年保留，与 usa_etf_daily_prices 的
+#   MIN_KEEP_DATE=2026-01-01 同口径：冻点不再是"临时观察数据"，HRV 历史
+#   重算 / 跟踪误差 / 折价分位数都要长期可回溯。单日 4 时点 × 4 合约 ≈ 16 行，
+#   全年约 6000 行，体积可忽略（本机 ETF 日价表已近 2 万行）。
+FREEZE_KEEP_FROM = "2026-01-01"
 
 # 有效近月 +1 两合约（YYMM），动态计算。
 # 规则：有效近月 = 当月 + 2（USO 在每月初 5-8 个工作日滚仓，中下旬实际持有次次月）。
@@ -326,11 +330,11 @@ def write_rows(db_path: str, trade_date: str, point: str,
                rows: list[tuple[str, float, str, str]], active_symbols: list[str]) -> int:
     """写入一批合约采样（rows: [(symbol, price, src, fetched_at), ...]），并清理旧数据。
 
-    清理策略：保留最近 RETAIN_DAYS 天（今天及过去 RETAIN_DAYS-1 天）且 symbol 在活跃
-    列表中的行；删除更早的历史、以及历史遗留的主力连续 symbol='CL' 和过期月合约，
-    避免旧数据污染。
-    （东哥 2026-09-15 拍板：保留 7 天历史用于对比验证，而非每晚只留当天；
-      东哥 2026-10-01 拍板：7 天 → 30 天，见 RETAIN_DAYS 上方注释）
+    清理策略：保留 trade_date >= FREEZE_KEEP_FROM 的全部行（含已摘牌合约的历史），
+    只删历史遗留的主力连续 symbol='CL'（脏数据源，非真实合约）。
+    🔴 [2026-12-02 东哥拍板] 废除原 30 天滚动 + 按 active_symbols 删除过期月合约：
+      过期月合约的历史冻点是 HRV 历史重算 / 跟踪误差的唯一依据，删了就回不来；
+      到期守卫只负责"不再采样死合约"，不负责删历史。active_symbols 参数保留兼容调用方。
     返回写入行数。
     """
     conn = sqlite3.connect(db_path)
@@ -347,24 +351,15 @@ def write_rows(db_path: str, trade_date: str, point: str,
                 """,
                 (trade_date, point, symbol, price, src, fetched_at),
             )
-        # 清理：保留最近 RETAIN_DAYS 天(今天及过去 RETAIN_DAYS-1 天) 且 symbol 在活跃列表中的行；
-        # 删除更早历史 + 旧主力连续('CL') + 过期月合约。
-        cutoff = None
-        try:
-            d = datetime.strptime(trade_date, "%Y-%m-%d").date()
-            cutoff = (d - timedelta(days=RETAIN_DAYS - 1)).strftime("%Y-%m-%d")
-        except Exception:
-            cutoff = None
-        cutoff_sql = "trade_date < ? OR " if cutoff else ""
-        cutoff_params = [cutoff] if cutoff else []
-        placeholders = ",".join("?" for _ in active_symbols)
+        # [2026-12-02 东哥拍板] 全年保留：只删 < 2026-01-01 的早期脏行 + 主力连续 'CL'。
+        # 绝不再按 active_symbols 删历史月合约——摘牌合约的冻点是 HRV 历史重算依据。
         del_cur = conn.execute(
-            f"DELETE FROM futures_freeze_prices WHERE {cutoff_sql}symbol NOT IN ({placeholders})",
-            tuple(cutoff_params + active_symbols))
+            "DELETE FROM futures_freeze_prices WHERE trade_date < ? OR symbol = 'CL'",
+            (FREEZE_KEEP_FROM,))
         if del_cur.rowcount:
-            log = logging.getLogger("cl_freeze")
-            log.info("清理旧冻结价 %d 条（保留最近%d天活跃合约），cutoff=%s",
-                     del_cur.rowcount, RETAIN_DAYS, cutoff or "n/a")
+            logging.getLogger("cl_freeze").info(
+                "清理旧冻结价 %d 条（保留 >= %s 的全部合约，含已摘牌）",
+                del_cur.rowcount, FREEZE_KEEP_FROM)
         conn.commit()
         return len(rows)
     finally:

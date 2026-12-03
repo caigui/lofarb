@@ -1395,6 +1395,19 @@ const holdingColumns: DataTableColumns<any> = [
 // [AI-2026-09-11] 持仓静态估值弹窗表：列 = 日期 / 官方净值 / 静态估值 / 误差%，涨跌幅等移入展开行
 // [AI-2026-10-06] 展开行升级为「季报持仓还原六腿表」（见 renderExpand）；数据取自 row.weights/etf_prev/etf_prices/fx_detail。
 
+// [2026-12-02 东哥需求] 展开明细「市场/锚点」列的展示映射。
+// 🔴 与后端 holding_service.py 的 SYMBOL_MARKET / POINT_BY_SYMBOL 同源（那里是唯一权威）；
+//    此处仅为只读镜像，用于展开表展示，不参与任何估值计算。改动后端常量时须同步此处。
+const LEG_MARKET: Record<string, string> = {
+  OILK: 'US', BNO: 'US', USO: 'US', DBO: 'US', XLE: 'US', XOP: 'US',
+  CRUD: 'UK', BRNT: 'UK', BRNG: 'UK', '1671': 'JP', '1699': 'JP', '03175': 'HK',
+}
+const LEG_POINT: Record<string, string> = {
+  CRUD: '11:30', BRNT: '11:30', BRNG: '11:30',
+  '1671': '02:30', '1699': '02:30',
+}
+const legPointLabel = (s: string) => LEG_POINT[s] || '16:00'
+
 // [2026-12-01 东哥拍板] HRV 列按 holding_kind 分发：oil→CL/BZ 四列；india→GIFT 专属两列。
 const recalcColumns = computed<DataTableColumns<any>>(() => {
   const kind = recalcRows.value?.[0]?.hrv_kind
@@ -1423,10 +1436,14 @@ const recalcColumns = computed<DataTableColumns<any>>(() => {
         const rI = (rLocal != null && rFx != null) ? (1 + rLocal) * (1 + rFx) - 1 : null
         // 估值影响(%)= 占净值(%) × 人民币口径涨跌(小数)；Σ 即总变动%
         const contrib = (w != null && rI != null) ? w * rI : null
-        return { s, cur: fx?.cur || 'USD', w, p0, p1, rLocal, rFx, fx0: fx?.fx0, fx1: fx?.fx1, rI, contrib }
+        // [2026-12-02 东哥需求] 该腿对应的 ARM 冻点（Brent 腿用 BZ、其余用 CL）+ HRV 影响
+        const f = (row.hrv_leg_prices || {})[s]
+        return { s, cur: fx?.cur || 'USD', w, p0, p1, rLocal, rFx, fx0: fx?.fx0, fx1: fx?.fx1, rI, contrib, f }
       })
       const sumW = legs.reduce((a, l) => a + (l.w || 0), 0)
       const sumContrib = legs.reduce((a, l) => a + (l.contrib || 0), 0)
+      const sumFImpact = legs.reduce((a, l) => a + (l.f?.impact || 0), 0)
+      const fIncomplete = legs.some((l) => l.w != null && (l.f == null || l.f.impact == null))
       const residual = 100 - sumW
       // [AI-2026-10-06 东哥需求] 清淡风重刷（自有浅色系，绝不用他三色）；样式类见 <style scoped> .leg-table
       const UP = '#cc4a3c'   // 红涨（柔化陶红）
@@ -1438,7 +1455,12 @@ const recalcColumns = computed<DataTableColumns<any>>(() => {
       const td = (children: any, cls = '', style = '') => h('td', { class: cls, style }, children)
       const dash = () => td('—', 'lt-center lt-muted')
       const legRows = legs.map((l) => h('tr', {}, [
-        td([h('span', { style: 'font-weight:600; color:#1e293b;' }, l.s), h('span', { class: 'cur-pill' }, l.cur)], 'lt-left'),
+        td([h('span', { style: 'font-weight:600; color:#1e293b;' }, l.s), h('span', { class: 'cur-pill' }, l.cur)], 'lt-left', 'width:92px;'),
+        // [2026-12-02 东哥需求] 第二列删除每行重复的「锚点」二字（表头已写），改为「US 16:00」紧凑格式。
+        td([
+          h('span', { class: 'cur-pill', style: `background:${LEG_MARKET[l.s] === 'UK' ? '#eef2ff' : '#f1f5f9'}; color:${LEG_MARKET[l.s] === 'UK' ? '#4338ca' : '#475569'};` }, LEG_MARKET[l.s] || l.cur),
+          h('span', { style: 'margin-left:6px; font-size:11px; color:#64748b;' }, legPointLabel(l.s)),
+        ], 'lt-center', 'width:92px; white-space:nowrap;'),
         td(l.w != null ? `${l.w.toFixed(2)}%` : '-'),
         td([
           h('span', {}, l.p0 != null ? l.p0.toFixed(2) : '-'),
@@ -1451,33 +1473,78 @@ const recalcColumns = computed<DataTableColumns<any>>(() => {
           h('span', { style: `margin-left:8px; color:${colColor(l.rFx)};` }, pctStr(l.rFx)),
         ] : '-'),
         td(ppStr(l.contrib), '', `color:${colColor(l.contrib)}; font-weight:600;`),
+        // [2026-12-02 东哥需求] ARM 冻点：Brent 腿 BZ、其余 CL，按该腿自身定盘时点
+        td(l.f && l.f.p0 != null && l.f.p1 != null ? [
+          h('span', {
+            class: 'cur-pill',
+            style: `background:${l.f.src === 'BZ' ? '#eef2ff' : '#f1f5f9'}; color:${l.f.src === 'BZ' ? '#4338ca' : '#475569'};`,
+          }, l.f.src),
+          h('span', { style: 'margin-left:6px; font-size:11px; color:#64748b;' }, `锚点 ${l.f.pt}`),
+          h('div', { style: 'font-size:11px; color:#334155; white-space:nowrap;' },
+            `${l.f.p0.toFixed(2)} → ${l.f.p1.toFixed(2)}`),
+          h('div', { style: `font-size:10px; color:${colColor(l.f.chg)};` },
+            l.f.chg != null ? `${l.f.chg >= 0 ? '+' : ''}${l.f.chg.toFixed(2)}%` : ''),
+        ] : dash(), 'lt-center', 'white-space:nowrap;'),
+        td(l.f && l.f.impact != null ? ppStr(l.f.impact) : dash(), '',
+          `color:${colColor(l.f?.impact)}; font-weight:600;`),
       ]))
       const sumRow = h('tr', { class: 'lt-sum' }, [
-        td('合计', 'lt-left'),
+        td('合计', 'lt-left', 'width:92px;'),
+        dash(),
         td(`${sumW.toFixed(2)}%`),
         dash(), dash(), dash(),
         td(ppStr(sumContrib), '', 'color:#0f172a;'),
+        dash(),
+        td(fIncomplete
+          ? h('span', { title: '含缺 BZ/CL 冻点的腿，合计不完整' }, '—')
+          : ppStr(sumFImpact), '', 'color:#0f172a;'),
       ])
       const residualRow = h('tr', { class: 'lt-residual' }, [
-        td('未披露持仓（按 0% 变化）', 'lt-left'),
+        // [2026-12-02 东哥需求] 拆两行，避免长文本撑宽第一列（红框空白的根因）
+        td([h('div', {}, '未披露持仓'), h('div', { style: 'font-size:10px; color:#94a3b8;' }, '按 0% 变化')],
+          'lt-left', 'width:92px; line-height:1.3;'),
+        dash(),
         td(`${residual.toFixed(2)}%`),
         dash(), dash(), dash(),
+        td('0.00%'),
+        dash(),
         td('0.00%'),
       ])
       const table = h('table', { class: 'leg-table' }, [
         h('thead', {}, h('tr', {}, [
-          th('腿', 'left'), th('占净值'),
+        h('th', { class: 'lt-left', style: 'width:92px;' }, '腿'),
+          h('th', { class: 'lt-center', style: 'width:92px;' }, '市场/锚点'),
+          th('占净值'),
           // [AI-2026-10-08 东哥需求·锚点透明化] T-2 起点 = 基数所对应的交易日（anchor_date）。
           // 长假/停牌期间它会早于本行日期数天，加小字标注，避免把「自锚点累计涨跌」误读成"当日涨跌"。
           // 动态取 row.anchor_date（非硬编码日期）：普通行显示"自锚点 <前一交易日>"，长假显示"自锚点 09-29"。
           h('th', { class: 'lt-center' }, [
-            h('div', {}, 'T-2→T-1 收盘'),
+            h('div', {}, 'T-2→T-1 ETF收盘'),
             row.anchor_date
               ? h('div', { style: 'font-size:10px; font-weight:400; color:#94a3b8; white-space:nowrap;' },
                   `（自锚点 ${String(row.anchor_date).slice(5)} 累计）`)
               : null,
           ]),
-          th('标的涨跌'), th('汇率(前日→当日)'), th('估值影响'),
+          th('标的涨跌'), th('汇率(前日→当日)'),
+          h('th', { title: '占净值% × 人民币口径涨跌（ETF日收盘 + 汇率）；Σ = 本行 HSV 相对锚点的总变动%' }, [
+            h('div', {}, 'HSV估值影响'),
+            h('div', { style: 'font-size:10px; font-weight:400; color:#94a3b8; white-space:nowrap;' }, 'by ETF'),
+          ]),
+          // [2026-12-02 东哥需求] 期货冻点列：Brent 腿 BZ、其余 CL，按各腿自身定盘时点。
+          h('th', {
+            class: 'lt-center',
+            title: 'ARM 采集的期货冻点价：Brent 腿(BNO/BRNT/BRNG)用 BZ，其余腿用 CL；'
+              + '按各腿自身定盘时点（CRUD/BRNT@11:30、日本腿@02:30、其余@16:00），'
+              + 'base→分子两日同腿同时点。缺任一日则该腿显示 —。口径与 T-1 HRV@CL+BZ 列一致。',
+          }, [
+            h('div', {}, 'T-2→T-1 期货收盘'),
+            h('div', { style: 'font-size:10px; font-weight:400; color:#94a3b8; white-space:nowrap;' },
+              row.hrv_base_date ? `（自锚点 ${String(row.hrv_base_date).slice(5)} 累计）` : '（自 base 累计）'),
+          ]),
+          h('th', { title: '占净值% × ((期货涨跌+1)×(汇率涨跌+1) − 1)；Σ = 本行 T-1 HRV@CL+BZ 相对 HSV(base) 的总变动%' }, [
+            h('div', {}, 'HRV估值影响'),
+            h('div', { style: 'font-size:10px; font-weight:400; color:#94a3b8; white-space:nowrap;' }, 'by CL+BZ'),
+          ]),
         ])),
         h('tbody', {}, [...legRows, sumRow, residualRow]),
       ])
@@ -1491,7 +1558,16 @@ const recalcColumns = computed<DataTableColumns<any>>(() => {
   },
   { title: '日期', key: 'date', width: 110, align: 'center' },
   { title: '官方净值', key: 'official_nav', width: 110, align: 'right', render(row: any) {
-    return row.official_nav != null ? row.official_nav.toFixed(4) : '-'
+    if (row.official_nav == null) return '-'
+    // [2026-12-02 东哥需求] 净值后附小字号涨跌幅：相对上一公布净值日，红涨绿跌
+    const pct = row.nav_change_pct
+    const pctNode = pct == null ? null : h('span', {
+      style: `margin-left:5px; font-size:10px; font-weight:600; color:${pct >= 0 ? '#dc2626' : '#16a34a'};`,
+      title: '官方净值较上一公布净值日的涨跌%',
+    }, `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`)
+    return h('span', { style: 'display:inline-flex; align-items:baseline; justify-content:flex-end;' }, [
+      h('span', null, row.official_nav.toFixed(4)), pctNode,
+    ])
   }},
   { title: 'T-1 持仓静态估值', key: 'holding_static_val', width: 110, align: 'right', render(row: any) {
     // [AI-2026-09-24 方案A] 美股价未入库的待补行：显式标「待补」，不留空让人误判丢行
@@ -1542,7 +1618,14 @@ const recalcColumns = computed<DataTableColumns<any>>(() => {
   // 列名「@CL」指价格来源，不是时刻；分子仍按各腿自身定盘时点取价。
   // 公约日 = 美股CL冻点齐 + 伦敦有价 + 中国NAV/HSV；501018 含日本腿再加日本有价。
   // 假日行（如感恩节 11-26）分子/base 回退到上一公约日回填，带 🔁；印度基金不适用。
-  { title: 'T-1 HRV@CL', key: 'hrv_1600', width: 122, align: 'right', render(row: any) {
+  // [2026-12-02 修复] 旧版误写第二个 title 键覆盖列名，把整段说明渲染进表头（截图红框）。
+  // 正解：title 用函数返回带原生 title 属性的 span —— 只在鼠标悬浮时弹提示，表头仍显示列名。
+  { key: 'hrv_1600', width: 122, align: 'right',
+    title: () => h('span', {
+      title: 'T-1 HRV@CL：美股16:00收盘后算出的持仓实时估值快照。@CL 指价格来源（全部腿用 CL 冻点代理），不是时刻；分子并非只有16:00——CRUD/BRNT 取伦敦11:30、日本腿1671/1699 取02:30、其余取16:00，分母同腿同时点。',
+      style: 'cursor:help; border-bottom:1px dotted #94a3b8;',
+    }, 'T-1 HRV@CL'),
+    render(row: any) {
     if (row.hrv_1600 == null) return h('span', { style: 'color: #94a3b8;' }, '—')
     const roll = row.hrv_rolled ? ' 🔁' : ''
     const pts = row.hrv_points_used || '—'

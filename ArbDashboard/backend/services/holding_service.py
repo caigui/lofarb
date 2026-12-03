@@ -916,8 +916,19 @@ class HoldingService:
         report_period: str = None,
         start: str = "2026-07-01",
         min_coverage: float = None,
+        recent_days: int = None,
     ) -> Dict[str, Any]:
         """持仓静态估值历史（季报持仓法 hsv，按币种 FX 折算口径）。
+
+        🔴 [2026-12-02 东哥拍板] `recent_days` = 增量模式（日常定时任务专用）：
+          只重算「库内最新 hsv 日往前 recent_days 天」及之后的行，历史一律不碰。
+          理由：每行 hsv 独立锚在「上一个非空官方净值」上（est = prev_nav ×
+          (1 + pos×篮子涨跌)），不依赖上一行 hsv ⇒ 不需要从头顺推；全量清零重写
+          几百行纯属浪费。窗口取 recent_days 天只为覆盖 T+1 净值回填（回填后
+          最近几行的锚点会从 T-1 净值换成 T 净值，需要重算修正）；更早的行已稳定。
+          首次运行（库内无 hsv）自动退化为全量。诊断端点 /holding-recalc-detail
+          不传该参数 ⇒ 仍全量现算，行为不变。
+          断档/回补：手工删掉某几天 hsv 后把 recent_days 调大（或临时不传）跑一次。
 
         与旧版（160723 硬编码 Q2 五只权重）的区别：
         1. 权重按期切换 —— 报告日 R 的持仓只用于 R 之后到下一份报告日之间，
@@ -941,13 +952,37 @@ class HoldingService:
 
         conn = self._get_conn()
         try:
+            # 🔴 [2026-12-02 增量模式] 计算范围也截短（不只是落库）：
+            # 查询起点 qstart = 库内最新 hsv 日往前 recent_days 天，再往前多留 30 自然日
+            # 供 prev_nav 链「冷启动」——链首必须有一个非空官方净值作基数。
+            # 全量模式（recent_days 未传）qstart = start，行为完全不变。
+            write_from = None
+            qstart = start
+            if recent_days and recent_days > 0:
+                latest_hsv = conn.execute(
+                    "SELECT MAX(date) FROM unified_fund_history "
+                    "WHERE fund_code=? AND holding_static_val IS NOT NULL",
+                    (fund_code,),
+                ).fetchone()
+                if latest_hsv and latest_hsv[0]:
+                    write_from = (_date.fromisoformat(latest_hsv[0])
+                                  - timedelta(days=recent_days)).isoformat()
+                    # 往前 30 自然日：保证链首有非空净值（跨长假/周末都够）
+                    qstart = (_date.fromisoformat(write_from)
+                              - timedelta(days=30)).isoformat()
+                    self.logger.info(
+                        "[hsv增量] %s 最新hsv=%s，只算/落库 >= %s（窗口%d天，查询起点%s）",
+                        fund_code, latest_hsv[0], write_from, recent_days, qstart)
+                else:
+                    self.logger.info("[hsv增量] %s 库内无hsv，退化为全量", fund_code)
+
             # [AI-2026-09-12] 不再过滤 nav IS NOT NULL：T+1 未公布净值的交易日（如 9-11 周五）
             # 仍应生成静态估值行——它依赖的是上一非空净值(T-1, 已公布)而非当日净值。
             # official_nav 缺失日返回 NULL（前端显示 '-'），但 holding_static_val 照常计算。
             nav_rows = conn.execute(
                 "SELECT date, nav FROM unified_fund_history "
                 "WHERE fund_code=? AND date>=? ORDER BY date",
-                (fund_code, start),
+                (fund_code, qstart),
             ).fetchall()
             price_rows = {}
             for s in all_symbols:
@@ -955,7 +990,7 @@ class HoldingService:
                     r[0]: r[1] for r in conn.execute(
                         "SELECT date, price FROM usa_etf_daily_prices "
                         "WHERE symbol=? AND date>=? AND price IS NOT NULL AND price>0 ORDER BY date",
-                        (s, start),
+                        (s, qstart),
                     ).fetchall()
                 }
             # [AI-2026-09-26 东哥拍板] 行挂靠改为「篮子 ETF 收盘价交易日」：官方净值未公布
@@ -975,7 +1010,7 @@ class HoldingService:
                     r[0]: r[1] for r in conn.execute(
                         f"SELECT date, {col} FROM exchange_rate "
                         f"WHERE {col} IS NOT NULL AND date>=? ORDER BY date",
-                        (start,),
+                        (qstart,),
                     ).fetchall()
                 }
             # [AI-2026-09-15] 美股时钟：参考大盘 ETF(SPY/QQQ) 在库中的最新日
@@ -990,7 +1025,7 @@ class HoldingService:
             us_clock = us_clock_row[0] if us_clock_row else None
             # [AI-2026-09-24 方案A] 待补日清单（只读）：正是被上面 us_clock 拦掉、未生成的那些 NAV 日。
             # 复用已算出的 us_clock，保证与拦截判定口径完全同源。
-            pending_dates = self._us_price_pending_dates(conn, fund_code, start, us_clock)
+            pending_dates = self._us_price_pending_dates(conn, fund_code, qstart, us_clock)
         finally:
             conn.close()
 
@@ -1227,16 +1262,23 @@ class HoldingService:
         # 危害：`/holding-recalc-detail` 用的是 start=2026-07-01 —— 一旦该端点恢复可用
         # （本轮 Bug 1 修复），用户每打开一次持仓分析页就会**清掉 ARM 库 1~6 月的 hsv**。
         # 与"全量重算"的语义对齐：清零范围必须 = rows 可覆盖的范围 = start 之后。
-        # （完整历史由每日 08:05 `_step_oil_recalc`(start=2026-01-01) 负责全量重写。）
+        # （[2026-12-02] 历史不再每日全量重写：08:00 `_step_oil_recalc` 走
+        #   recent_days=10 增量，只 upsert 最近 10 天及之后；手工回补才临时传 None 全量。）
         conn = self._get_conn()
         try:
-            # [AI-2026-10-09] 打 writer 标识，供事后追查"这行 holding_static_val 清零是谁做的"
-            conn.execute(
-                "UPDATE unified_fund_history SET holding_static_val=NULL, writer='lofarb:holding_service.recalc_clear' "
-                "WHERE fund_code=? AND date>=?",
-                (fund_code, start),
-            )
+            # 🔴 [2026-12-02 增量模式] 增量时只 upsert 窗口内的行，绝不清零历史。
+            # 全量模式保持原行为（清零 start 之后重写），供诊断端点与手工回补使用。
+            if write_from is None:
+                # [AI-2026-10-09] 打 writer 标识，供事后追查"这行 holding_static_val 清零是谁做的"
+                conn.execute(
+                    "UPDATE unified_fund_history SET holding_static_val=NULL, writer='lofarb:holding_service.recalc_clear' "
+                    "WHERE fund_code=? AND date>=?",
+                    (fund_code, start),
+                )
             for r in rows:
+                # 增量模式：窗口之前的日期只用于推进 prev_nav 链，不落库、不覆盖历史行。
+                if write_from is not None and r["date"] < write_from:
+                    continue
                 if r["coverage"] >= cov_gate:
                     # [AI-2026-09-26] upsert：净值源表无该日期行时插行（仅写 fund_code/date/
                     # holding_static_val，其余列留 NULL 由净值链路后续 upsert 填充）。
@@ -1255,6 +1297,8 @@ class HoldingService:
         return {
             "fund_code": fund_code,
             "start": start,
+            "mode": "incremental" if write_from else "full",
+            "write_from": write_from,
             "count": len(rows),
             "fx_mode": FX_MODE,
             "min_coverage": cov_gate,
@@ -1353,11 +1397,24 @@ class HoldingService:
         """
         conn = self._get_conn()
         try:
-            rows = conn.execute(
+            # [2026-12-02 东哥需求] NAV涨跌幅：官方净值相对**上一公布净值日**的涨跌%。
+            # 必须取全部有净值的行（含 hsv 为空的待补日）推进 prev_nav，否则会跳日算错；
+            # 只把 hsv 非空的行输出给表格，但涨跌幅映射按全量日期构建。
+            all_rows = conn.execute(
                 "SELECT date, nav, holding_static_val FROM unified_fund_history "
-                "WHERE fund_code=? AND date>=? AND holding_static_val IS NOT NULL ORDER BY date",
+                "WHERE fund_code=? AND date>=? AND (nav IS NOT NULL OR holding_static_val IS NOT NULL) "
+                "ORDER BY date",
                 (fund_code, start),
             ).fetchall()
+            rows = [r for r in all_rows if r[2] is not None]
+            nav_change: Dict[str, Optional[float]] = {}
+            prev_nav = None
+            for d, nav, _ in all_rows:
+                if nav is None:
+                    continue
+                if prev_nav is not None and prev_nav != 0:
+                    nav_change[d] = round((nav / prev_nav - 1.0) * 100, 4)
+                prev_nav = nav
             # [AI-2026-09-24 方案A] 待补日：有净值但静态估值为空且已被美股时钟拦截的日子
             pending_dates = self._us_price_pending_dates(conn, fund_code, start)
         finally:
@@ -1368,6 +1425,8 @@ class HoldingService:
             out.append({
                 "date": d,
                 "official_nav": round(nav, 6) if nav is not None else None,
+                # [2026-12-02 东哥需求] 小字号展示在官方净值后，红涨绿跌
+                "nav_change_pct": nav_change.get(d),
                 "holding_static_val": round(hsv, 6),
                 "err_pct": round(err * 100, 4) if err is not None else None,
                 "err_bp": round(err * 10000, 2) if err is not None else None,
@@ -1447,6 +1506,11 @@ class HoldingService:
             Brent 线 11-30 才启用、11-30 行的 base=11-27 无 BZ ⇒ 新列先留空，
             12-02 起随 base 日有 BZ 自然出数；
           - 旧列（hrv_1600 / hrv_err_pct）口径与数值完全不变。
+
+        [2026-12-02 东哥需求] 每行附加 hrv_leg_prices（展开明细用，不改变任何 HRV 列）：
+          {腿: {src:'CL'|'BZ', sym, pt:'11:30'等, p0=base冻点, p1=eff冻点,
+                chg=涨跌%, impact=该腿 HRV估值影响%}}。Brent 腿用 BZ、其余用 CL；
+          缺价该腿留空。Σimpact = 本行 HRV 相对 HSV(base) 的总变动%（含 FX）。
         """
         for r in rows:
             r.update(hrv_1600=None, hrv_err_pct=None, hrv_base_date=None,
@@ -1454,7 +1518,9 @@ class HoldingService:
                      hrv_points_used=None,
                      # [2026-12-01] 新列：Brent 腿用真实 BZ 冻点；base 或 eff 缺 BZ 则留空
                      hrv_bz=None, hrv_bz_err_pct=None, hrv_bz_points_used=None,
-                     hrv_bz_legs=None, hrv_bz_missing=None)
+                     hrv_bz_legs=None, hrv_bz_missing=None,
+                     # [2026-12-02] 展开明细用：每腿对应 CL/BZ 冻点 + HRV 估值影响
+                     hrv_leg_prices=None)
         if not rows:
             return
         try:
@@ -1606,6 +1672,33 @@ class HoldingService:
             r_basket_bz = None if bz_missing else contrib_bz * 100.0 / pos_pct
             fx0, fx1 = fx.get(base), fx.get(eff)
             r_fx = (fx1 / fx0 - 1.0) if (fx0 and fx1 and fx0 > 0) else 0.0
+            # [2026-12-02 东哥需求] 展开明细「期货收盘 / HRV估值影响」数据源：
+            # 每腿按自身定盘时点取「对应」冻点——Brent 腿(BNO/BRNT/BRNG)用 BZ，
+            # 其余腿用 CL（与 hrv_bz 列 A/B 对照同一套映射）。缺价则该腿留空、不猜。
+            # 单腿 HRV 影响(%) = w × ((1+期货涨跌)×(1+汇率涨跌) − 1)，
+            # 与生产 HRV 公式同式；Σ 各腿 = 本行 HRV 相对 HSV(base) 的总变动%。
+            leg_prices: Dict[str, Dict[str, Any]] = {}
+            for s, w in basket.items():
+                pt = POINT_BY_SYMBOL.get(s, "1600")
+                if s in BRENT_SYMBOLS:
+                    src, src_sym = "BZ", "BZ"
+                    lp = bz_freeze.get(base, {}).get(pt) or bz_freeze.get(base, {}).get("1600")
+                    ln = bz_freeze.get(eff, {}).get(pt) or bz_freeze.get(eff, {}).get("1600")
+                else:
+                    src, src_sym = "CL", cl_sym
+                    lp = freeze[cl_sym][base].get(pt) or freeze[cl_sym][base].get("1600")
+                    ln = freeze[cl_sym][eff].get(pt) or freeze[cl_sym][eff].get("1600")
+                chg = (ln / lp - 1.0) if (lp and ln and lp > 0) else None
+                impact = w * ((1.0 + chg) * (1.0 + r_fx) - 1.0) if chg is not None else None
+                leg_prices[s] = {
+                    "src": src,
+                    "sym": src_sym,
+                    "pt": point_label.get(pt, pt),
+                    "p0": round(lp, 4) if lp is not None else None,
+                    "p1": round(ln, 4) if ln is not None else None,
+                    "chg": round(chg * 100.0, 4) if chg is not None else None,
+                    "impact": round(impact, 4) if impact is not None else None,
+                }
             total = (pos_pct / 100.0) * ((1.0 + r_basket) * (1.0 + r_fx) - 1.0)
             hrv = hsv_map[base] * (1.0 + total)
             hrv_bz = None
@@ -1626,7 +1719,112 @@ class HoldingService:
                 hrv_bz_points_used=points_bz_str,
                 hrv_bz_legs=",".join(bz_legs) if bz_legs else None,
                 hrv_bz_missing=",".join(bz_missing) if bz_missing else None,
+                hrv_leg_prices=leg_prices,
             )
+
+    def rebuild_oil_hrv_daily(self, fund_code: str,
+                              recent_days: int = 10) -> Dict[str, Any]:
+        """[2026-12-02 东哥拍板] 生产口径 HRV 两列落库，一次算、永久读。
+
+        与 HSV 增量同构：
+          - 目标表已有行 → 只重算「库内最新 date 往前 recent_days 天」及之后；
+            再往前多留 60 自然日只做计算、不落库，用于建立 base / 公约日冷启动链；
+          - 目标表为空 → 全量回填一次（迁移/首次部署）；
+          - hrv_1600 为空的行一律不写（宁缺毋假，不写假行）。
+
+        🔴 口径 = 季报持仓页同款生产口径（get_historical_hrv_1600_rows 原样调用）：
+        带 FX、带 pos_pct 杠杆、逐腿自身时点、Brent 腿走 BZ。**不是** 016 A 口径。
+        只依赖本地库（冻点由 sync 从 ARM 拉回），本方法不 SSH、不改其他表。
+        """
+        try:
+            conn = self._get_conn()
+            try:
+                self._ensure_oil_hrv_table(conn)
+                # 🔴 [2026-12-02] 本表只装原油三只的 CL/BZ 两列。holding_kind 非 oil
+                #   （如 164824=india 走 GIFT）绝不写 CL 代理值，宁缺毋假。
+                cols = {x[1] for x in conn.execute("PRAGMA table_info(unified_fund_list)")}
+                if "holding_kind" in cols:
+                    kr = conn.execute(
+                        "SELECT holding_kind FROM unified_fund_list WHERE fund_code=?",
+                        (fund_code,)).fetchone()
+                    kind = str(kr[0]).strip().lower() if kr and kr[0] else ""
+                    if kind and kind != "oil":
+                        return {"fund_code": fund_code, "status": "ok", "mode": "skip",
+                                "rows": 0,
+                                "message": f"holding_kind={kind}，不走 CL/BZ 两列"}
+                latest = conn.execute(
+                    "SELECT MAX(date) FROM oil_hrv_daily WHERE fund_code=?",
+                    (fund_code,)).fetchone()
+                if latest and latest[0]:
+                    write_from = (_date.fromisoformat(latest[0])
+                                  - timedelta(days=recent_days)).isoformat()
+                    mode = "incremental"
+                    qstart = (_date.fromisoformat(write_from)
+                              - timedelta(days=60)).isoformat()
+                else:
+                    write_from = None
+                    mode = "full"
+                    qstart = "2026-01-01"
+                rows = [dict(date=r[0], official_nav=r[1], holding_static_val=r[2])
+                        for r in conn.execute(
+                            "SELECT date, nav, holding_static_val FROM unified_fund_history "
+                            "WHERE fund_code=? AND date>=? ORDER BY date",
+                            (fund_code, qstart)).fetchall()]
+            finally:
+                conn.close()
+        except Exception as e:
+            return {"fund_code": fund_code, "status": "error", "message": str(e)[:300]}
+
+        if not rows:
+            return {"fund_code": fund_code, "status": "ok", "mode": mode,
+                    "write_from": write_from, "rows": 0, "message": "无可算行"}
+
+        # 现算两列（纯计算，不写库）——复用季报页同款函数，保证口径一字不差
+        self.get_historical_hrv_1600_rows(fund_code, rows)
+
+        payload = []
+        for r in rows:
+            if write_from and r["date"] < write_from:
+                continue
+            if r.get("hrv_1600") is None:
+                continue  # 缺价留空，绝不写假行
+            payload.append((
+                r["date"], fund_code,
+                r.get("hrv_1600"), r.get("hrv_bz"),
+                r.get("holding_static_val"), r.get("official_nav"),
+                r.get("hrv_base_date"), r.get("hrv_eff_date"), r.get("hrv_contract"),
+                r.get("hrv_points_used"), r.get("hrv_bz_points_used"), r.get("hrv_bz_missing"),
+                r.get("hrv_err_pct"), r.get("hrv_bz_err_pct"),
+                "lofarb:holding_service.rebuild_oil_hrv_daily",
+            ))
+
+        try:
+            conn = self._get_conn()
+            try:
+                self._ensure_oil_hrv_table(conn)
+                conn.executemany(
+                    "INSERT INTO oil_hrv_daily "
+                    "(date, fund_code, hrv_1600, hrv_bz, hsv, nav, base_date, eff_date, "
+                    " contract, points_used, bz_points_used, bz_missing, "
+                    " hrv_err_pct, hrv_bz_err_pct, writer) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(date, fund_code) DO UPDATE SET "
+                    "hrv_1600=excluded.hrv_1600, hrv_bz=excluded.hrv_bz, "
+                    "hsv=excluded.hsv, nav=excluded.nav, base_date=excluded.base_date, "
+                    "eff_date=excluded.eff_date, contract=excluded.contract, "
+                    "points_used=excluded.points_used, bz_points_used=excluded.bz_points_used, "
+                    "bz_missing=excluded.bz_missing, hrv_err_pct=excluded.hrv_err_pct, "
+                    "hrv_bz_err_pct=excluded.hrv_bz_err_pct, writer=excluded.writer, "
+                    "updated_at=CURRENT_TIMESTAMP",
+                    payload)
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            return {"fund_code": fund_code, "status": "error", "message": str(e)[:300]}
+        return {"fund_code": fund_code, "status": "ok", "mode": mode,
+                "write_from": write_from, "rows": len(payload),
+                "message": f"{mode} 落库 {len(payload)} 行"}
 
     # [2026-12-01 东哥拍板] 印度基金专属历史 HRV 列（164824）：不存在 CL/BZ，走 GIFT Nifty。
     # 与生产 get_realtime_valuation_india 严格同式：HRV = HSV(base) × (1 + GIFT当日涨跌%/100)。
@@ -2585,6 +2783,38 @@ class HoldingService:
             """
         )
 
+    @staticmethod
+    def _ensure_oil_hrv_table(conn) -> None:
+        """[2026-12-02 东哥拍板] 生产口径历史 HRV 落库表（T-1 HRV@CL / @CL+BZ）。
+
+        🔴 与 016 标记区（A 口径 r_fx=0、无杠杆）严格分开：本表存的是季报持仓页同款
+        生产口径（带 FX、带 pos_pct 杠杆、逐腿自身时点、BZ 双源），页面与雷达读同一套。
+        (date, fund_code) 唯一；只写三只 holding_kind='oil' 的基金。
+        """
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS oil_hrv_daily (
+                date            TEXT NOT NULL,
+                fund_code       TEXT NOT NULL,
+                hrv_1600        REAL,
+                hrv_bz          REAL,
+                hsv             REAL,
+                nav             REAL,
+                base_date       TEXT,
+                eff_date        TEXT,
+                contract        TEXT,
+                points_used     TEXT,
+                bz_points_used  TEXT,
+                bz_missing      TEXT,
+                hrv_err_pct     REAL,
+                hrv_bz_err_pct  REAL,
+                writer          TEXT,
+                updated_at      TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (date, fund_code)
+            )
+            """
+        )
+
     def _fallback_fill_missing_etf(self, conn) -> Dict[str, Any]:
         """同步后兜底：本地缺"最新已收盘交易日"收盘价的标的，直连源补抓一次。
 
@@ -3090,7 +3320,8 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
             conn = self._get_conn()
             try:
                 self._ensure_freeze_table(conn)
-                # ARM 已只保留最新一个 trade_date；本地同步前清空旧数据，保持一致
+                # [2026-12-02] ARM 已改全年保留（>=2026-01-01，含摘牌合约历史）；
+                # 本地同步仍全表替换以保持与 ARM 权威端逐行一致（ARM 返回的就是全量）。
                 conn.execute("DELETE FROM futures_freeze_prices")
                 n = 0
                 for r in rows:
@@ -3155,7 +3386,7 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
             conn = self._get_conn()
             try:
                 self._ensure_brent_table(conn)
-                # 与 CL 同口径：ARM 只保留近 30 天，本地同步前清空保持一致
+                # [2026-12-02] 与 CL 同口径改全年保留；本地全表替换对齐 ARM 权威端
                 conn.execute("DELETE FROM brent_freeze_prices")
                 n = 0
                 for r in rows:
@@ -3238,6 +3469,68 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
                 conn.close()
             return {"status": "ok", "updated": n,
                     "message": f"已从 ARM 拉取 {len(rows)} 行，本地更新 {n} 行"}
+        except subprocess.TimeoutExpired:
+            return {"status": "error", "message": "SSH 超时（arm 不可达）"}
+        except Exception as e:
+            return {"status": "error", "message": str(e)[:300]}
+
+    def pull_oil_hrv_daily_from_arm(self, fund_codes=None) -> Dict[str, Any]:
+        """[2026-12-02] 从 ARM 拉 oil_hrv_daily（生产口径 HRV 两列）回本地库。
+
+        与 pull_oil_static_from_arm 同构：remote 只读、upsert 写回、失败就地返回 dict。
+        名单 DB 权威（holding_kind），不写死三原油。本地查出即雷达可读。
+        """
+        import json
+        import subprocess
+        codes = list(fund_codes) if fund_codes else self.holding_fund_codes()
+        if not codes:
+            return {"status": "error", "message": "holding_kind 清单为空"}
+        safe_codes = [c for c in codes if str(c).isdigit()]
+        in_clause = ",".join("'%s'" % c for c in safe_codes)
+        remote = (
+            'import sqlite3, json\n'
+            'con = sqlite3.connect("/home/ubuntu/arbtest/database/arb_master.db")\n'
+            'try:\n'
+            '    rows = con.execute("SELECT date, fund_code, hrv_1600, hrv_bz, hsv, nav, '
+            'base_date, eff_date, contract, points_used, bz_points_used, bz_missing, '
+            'hrv_err_pct, hrv_bz_err_pct FROM oil_hrv_daily '
+            'WHERE fund_code IN (%s)").fetchall()\n'
+            'except Exception:\n'
+            '    rows = []\n'
+            'print(json.dumps(rows))\n' % in_clause
+        )
+        try:
+            cmd = 'ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=no -o BatchMode=yes arm "python3 -"'
+            proc = subprocess.run(cmd, shell=True, input=remote, capture_output=True,
+                                  encoding="utf-8", errors="replace", timeout=20)
+            if proc.returncode != 0:
+                return {"status": "error",
+                        "message": f"SSH 拉取 ARM HRV 失败: {(proc.stderr or '').strip()[:300]}"}
+            out = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
+            rows = json.loads(out)
+            conn = self._get_conn()
+            try:
+                self._ensure_oil_hrv_table(conn)
+                conn.executemany(
+                    "INSERT INTO oil_hrv_daily "
+                    "(date, fund_code, hrv_1600, hrv_bz, hsv, nav, base_date, eff_date, "
+                    " contract, points_used, bz_points_used, bz_missing, "
+                    " hrv_err_pct, hrv_bz_err_pct, writer) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'lofarb:holding_service.pull_from_arm') "
+                    "ON CONFLICT(date, fund_code) DO UPDATE SET "
+                    "hrv_1600=excluded.hrv_1600, hrv_bz=excluded.hrv_bz, "
+                    "hsv=excluded.hsv, nav=excluded.nav, base_date=excluded.base_date, "
+                    "eff_date=excluded.eff_date, contract=excluded.contract, "
+                    "points_used=excluded.points_used, bz_points_used=excluded.bz_points_used, "
+                    "bz_missing=excluded.bz_missing, hrv_err_pct=excluded.hrv_err_pct, "
+                    "hrv_bz_err_pct=excluded.hrv_bz_err_pct, writer=excluded.writer, "
+                    "updated_at=CURRENT_TIMESTAMP",
+                    rows)
+                conn.commit()
+            finally:
+                conn.close()
+            return {"status": "ok", "updated": len(rows),
+                    "message": f"已从 ARM 拉取 HRV {len(rows)} 行"}
         except subprocess.TimeoutExpired:
             return {"status": "error", "message": "SSH 超时（arm 不可达）"}
         except Exception as e:
@@ -3336,14 +3629,17 @@ print(json.dumps({'updated': len(rows), 'total': tot[0], 'max_date': tot[1]}))
     def sync_oil_to_arm(self) -> Dict[str, Any]:
         """daily_updater 流水线尾部挂接入口：[AI-2026-09-23 B方案]
         ① 季报持仓 本机→ARM（sync_report_holdings_to_arm，季度自动覆盖）；
-        ② holding_static_val ARM自算→本地拉回（pull_oil_static_from_arm，日更）。
-        本地不再本地计算 holding_static_val。"""
+        ② holding_static_val ARM自算→本地拉回（pull_oil_static_from_arm，日更）；
+        ③ [2026-12-02] oil_hrv_daily（生产口径 HRV 两列）ARM自算→本地拉回。
+        本地不再本地计算 holding_static_val / hrv_1600 / hrv_bz。"""
         r1 = self.sync_report_holdings_to_arm()
         r2 = self.pull_oil_static_from_arm()
+        r3 = self.pull_oil_hrv_daily_from_arm()
         return {
-            "status": "ok" if (r1.get("status") == "ok" and r2.get("status") == "ok") else "error",
+            "status": "ok" if all(x.get("status") == "ok" for x in (r1, r2, r3)) else "error",
             "report_holdings": r1,
             "holding_static": r2,
+            "hrv_daily": r3,
         }
 
     def sync_report_holdings_to_arm(self, fund_codes=("160723", "161129", "501018")) -> Dict[str, Any]:
