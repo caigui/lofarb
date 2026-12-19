@@ -46,6 +46,7 @@ class DynamicValuationCalculator:
             category_fx = str(cat_df.iloc[0]['category']).strip() if not cat_df.empty else ''
             fx_col = ('eur_cny_mid' if fund_code in EUR_FUND_CODES
                       else 'jpy_cny_mid' if category_fx == 'QDII日本'
+                      else 'hkd_cny_mid' if category_fx == 'QDII亚洲'
                       else 'usd_cny_mid')
             category = category_fx  # 复用
 

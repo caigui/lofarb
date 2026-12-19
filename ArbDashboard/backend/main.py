@@ -2597,7 +2597,8 @@ async def update_ib_core_symbols(request: Request):
 # 全部分类（快照服务遍历用；分类级暂停功能已于 2026-09-23 完整删除，见 docs/013_7）
 # [AI-2026-10-11 东哥拍板] 收敛为 LOFarb **实有的 4 类**（原含已废弃的 QDII亚洲/国内LOF/现金管理，
 #   会在启动日志刷「跳过空分类(无成员基金)」噪音）。新增分类时请同步 dashboard_snapshot_service.py。
-ALL_CATEGORIES = ["黄金原油", "QDII欧美", "QDII日本", "商品"]
+# [2026-12-18] 补入 woody 对齐新增的 QDII亚洲 / 国内LOF（现共 6 类）
+ALL_CATEGORIES = ["黄金原油", "QDII欧美", "QDII日本", "QDII亚洲", "国内LOF", "商品"]
 
 # [AI-2026-07-07] 回补缺失指数历史
 # [AI-2026-10-10] Private export 端点已剥离至 LOFTrader（/api/private/status + /api/private/export/{code} 移除）

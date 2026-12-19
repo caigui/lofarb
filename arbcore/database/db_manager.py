@@ -296,6 +296,18 @@ class DatabaseManager:
             #   DB 权威化后，抓取范围改读本列（YAML 仅退化兜底），与 step5 的 symbol_master 同源手法。
             try: conn.execute("ALTER TABLE unified_fund_list ADD COLUMN data_source TEXT DEFAULT ''")
             except sqlite3.OperationalError: pass
+            # [2026-12-18] 补齐后加的 4 列：旧库（含全新 init_db 建出的库）缺这些列会导致
+            #   market_data_service._get_futu_symbols 报 "no such column: u.paused"，
+            #   以及 main.py 读 paused / holding_kind 时报错。fund_service._ensure_trade_columns
+            #   只补 trade_etf/trade_future/holding_kind，paused 一直无人补，统一在此兜底。
+            for _ufl_col, _ufl_ddl in (
+                ("trade_etf", "TEXT DEFAULT ''"),
+                ("trade_future", "TEXT DEFAULT ''"),
+                ("holding_kind", "TEXT DEFAULT ''"),
+                ("paused", "INTEGER DEFAULT 0"),
+            ):
+                try: conn.execute("ALTER TABLE unified_fund_list ADD COLUMN %s %s" % (_ufl_col, _ufl_ddl))
+                except sqlite3.OperationalError: pass
 
             # JSL Index history and realtime tables
             conn.execute('''CREATE TABLE IF NOT EXISTS index_history (symbol TEXT NOT NULL, date TEXT NOT NULL, close REAL, source TEXT, PRIMARY KEY (symbol, date))''')

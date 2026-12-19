@@ -648,6 +648,7 @@ _daily_snapshot = {
     'jpy_cny_spot': None,
     'eur_cny_mid': None,
     'eur_cny_spot': None,
+    'hkd_cny_mid': None,
     'loaded': False,
 }
 
@@ -664,12 +665,15 @@ def _ensure_daily_snapshot(conn):
             _daily_snapshot['usd_cny_mid'] = fx_df.iloc[0]['usd_cny_mid']
         # [AI-2026-07-23] 加载日元中间价和在岸价（QDII日本基金用）
         try:
-            fx_df_all = pd.read_sql("SELECT usd_cny_mid, jpy_cny_mid, eur_cny_mid FROM exchange_rate ORDER BY date DESC LIMIT 1", conn)
+            fx_df_all = pd.read_sql("SELECT usd_cny_mid, jpy_cny_mid, eur_cny_mid, hkd_cny_mid FROM exchange_rate ORDER BY date DESC LIMIT 1", conn)
             if not fx_df_all.empty and pd.notna(fx_df_all.iloc[0]['jpy_cny_mid']) and fx_df_all.iloc[0]['jpy_cny_mid'] > 0:
                 _daily_snapshot['jpy_cny_mid'] = fx_df_all.iloc[0]['jpy_cny_mid']
             # [AI-2026-10-07] 加载欧元中间价（德/法 QDII 基金用）
             if not fx_df_all.empty and pd.notna(fx_df_all.iloc[0]['eur_cny_mid']) and fx_df_all.iloc[0]['eur_cny_mid'] > 0:
                 _daily_snapshot['eur_cny_mid'] = fx_df_all.iloc[0]['eur_cny_mid']
+            # [2026-12-18] 加载港币中间价（QDII亚洲 基金用）
+            if not fx_df_all.empty and pd.notna(fx_df_all.iloc[0]['hkd_cny_mid']) and fx_df_all.iloc[0]['hkd_cny_mid'] > 0:
+                _daily_snapshot['hkd_cny_mid'] = fx_df_all.iloc[0]['hkd_cny_mid']
         except Exception:
             pass
         # [AI-2026-07-23] 加载日元在岸价（实时估值用）
@@ -1843,10 +1847,14 @@ class FundService:
                             current_fx = _daily_snapshot.get('eur_cny_mid')
                         elif category == 'QDII日本':
                             current_fx = _daily_snapshot.get('jpy_cny_mid')
+                        elif category == 'QDII亚洲':
+                            current_fx = _daily_snapshot.get('hkd_cny_mid')
                         else:
                             current_fx = _daily_snapshot.get('usd_cny_mid')
                         if code in _FUNDS_WITH_SPOT_RATE:
-                            spot_col = 'eur_cny_spot' if code in EUR_FUND_CODES else 'usd_cny_spot'
+                            spot_col = ('eur_cny_spot' if code in EUR_FUND_CODES
+                                        else 'hkd_cny_mid' if category == 'QDII亚洲'
+                                        else 'usd_cny_spot')
                             spot_fx = _daily_snapshot.get(spot_col) or 0
                             if spot_fx > 0:
                                 current_fx = spot_fx
@@ -2027,8 +2035,12 @@ class FundService:
             current_fx = _daily_snapshot.get('usd_cny_mid')
             if code in EUR_FUND_CODES:
                 current_fx = _daily_snapshot.get('eur_cny_mid')
+            elif category == 'QDII亚洲':
+                current_fx = _daily_snapshot.get('hkd_cny_mid')
             if code in _FUNDS_WITH_SPOT_RATE:
-                _spot_col = 'eur_cny_spot' if code in EUR_FUND_CODES else 'usd_cny_spot'
+                _spot_col = ('eur_cny_spot' if code in EUR_FUND_CODES
+                             else 'hkd_cny_mid' if category == 'QDII亚洲'
+                             else 'usd_cny_spot')
                 _spot = _daily_snapshot.get(_spot_col) or 0
                 current_fx = _spot if _spot > 0 else 0
             if not current_fx or current_fx <= 0:
@@ -2984,7 +2996,24 @@ class FundService:
                                 # [V10.15] pct!=0：用实时涨跌幅计算 rt_val
                                 # pct==0：指数未变化（收盘后/非交易日/平盘）→ rt_val=最新净值
                                 pos = float(fund.get('pos_ratio') or 0.95)
-                                rt_val = nav_home * (1.0 + pos * (pct / 100.0))
+                                _idx_mult = (pct / 100.0)
+                                # [2026-12-18] QDII亚洲(港股)：补港币汇率变动（与静态 step11 的 idx_ratio*fx_ratio 口径一致）
+                                if category == 'QDII亚洲':
+                                    try:
+                                        _hkd_now = _daily_snapshot.get('hkd_cny_mid') or 0
+                                        _nav_date = str(metrics.get('nav_date') or '')[:10]
+                                        _hkd_base = 0
+                                        if _nav_date:
+                                            _fxrow = conn.execute(
+                                                "SELECT hkd_cny_mid FROM exchange_rate WHERE date = ?", (_nav_date,)
+                                            ).fetchone()
+                                            if _fxrow and _fxrow[0]:
+                                                _hkd_base = float(_fxrow[0])
+                                        if _hkd_now > 0 and _hkd_base > 0:
+                                            _idx_mult = (1.0 + _idx_mult) * (_hkd_now / _hkd_base) - 1.0
+                                    except Exception as _e_fx:
+                                        logger.debug(f"[{code}] QDII亚洲实时汇率比计算失败: {_e_fx}")
+                                rt_val = nav_home * (1.0 + pos * _idx_mult)
                                 metrics['rt_val'] = round(rt_val, 4)
                                 if metrics.get('lof_ask1'):
                                     metrics['rt_premium'] = round((metrics['lof_ask1'] / rt_val - 1) * 100, 3)
@@ -3029,11 +3058,17 @@ class FundService:
                                     current_fx = _daily_snapshot.get('jpy_cny_mid')
                                     if not current_fx or current_fx <= 0:
                                         logger.warning(f"[{code}] jpy_cny_mid 不可用，跳过实时估值")
+                                elif category == 'QDII亚洲':
+                                    current_fx = _daily_snapshot.get('hkd_cny_mid')
+                                    if not current_fx or current_fx <= 0:
+                                        logger.warning(f"[{code}] hkd_cny_mid 不可用，跳过实时估值")
                                 else:
                                     current_fx = _daily_snapshot.get('usd_cny_mid')
                                 # [V11.0] 在岸价基金：用快照里的在岸价（启动时已从新浪加载）
                                 if code in _FUNDS_WITH_SPOT_RATE:
-                                    spot_col = 'eur_cny_spot' if code in EUR_FUND_CODES else 'usd_cny_spot'
+                                    spot_col = ('eur_cny_spot' if code in EUR_FUND_CODES
+                                                else 'hkd_cny_mid' if category == 'QDII亚洲'
+                                                else 'usd_cny_spot')
                                     spot_fx = _daily_snapshot.get(spot_col) or 0
                                     if spot_fx > 0:
                                         current_fx = spot_fx
@@ -4192,6 +4227,9 @@ DailyUpdater()._step4_fetch_prices()
             if meta_category == 'QDII日本':
                 fx_df = pd.read_sql("SELECT jpy_cny_mid FROM exchange_rate WHERE jpy_cny_mid IS NOT NULL ORDER BY date DESC LIMIT 1", conn)
                 latest_fx = float(fx_df.iloc[0]['jpy_cny_mid']) if not fx_df.empty else 4.16
+            elif meta_category == 'QDII亚洲':
+                fx_df = pd.read_sql("SELECT hkd_cny_mid FROM exchange_rate WHERE hkd_cny_mid IS NOT NULL ORDER BY date DESC LIMIT 1", conn)
+                latest_fx = float(fx_df.iloc[0]['hkd_cny_mid']) if not fx_df.empty else 0.86
             else:
                 fx_df = pd.read_sql("SELECT usd_cny_mid FROM exchange_rate WHERE usd_cny_mid IS NOT NULL ORDER BY date DESC LIMIT 1", conn)
                 latest_fx = float(fx_df.iloc[0]['usd_cny_mid']) if not fx_df.empty else 7.0

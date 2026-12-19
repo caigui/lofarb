@@ -37,6 +37,7 @@ def resolve_fx(db, code: str, choice: str = 'auto', fund_config: Optional[Dict[s
     cat = (fund_config or {}).get('category', '')
     base_col = ('eur_cny_mid' if code in EUR_FUND_CODES
                 else 'jpy_cny_mid' if cat == 'QDII日本'
+                else 'hkd_cny_mid' if cat == 'QDII亚洲'
                 else 'usd_cny_mid')
     if choice == 'auto':
         col = base_col if is_lof(code) else base_col.replace('_mid', '_spot')

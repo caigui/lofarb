@@ -11,6 +11,32 @@ from .valuation_data_engine import assemble_static_components
 
 logger = logging.getLogger(__name__)
 
+# [2026-12-18] 欧元基金（同 arbcore/analysis/common.py），静态走 eur_cny_mid
+_EUR_FUND_CODES = {'513030', '159561', '513080'}
+
+# 允许的汇率列白名单（防止 f-string 拼接注入）
+_FX_COLS = ('usd_cny_mid', 'jpy_cny_mid', 'eur_cny_mid', 'hkd_cny_mid')
+
+
+def _fx_col_for(fund_config: Dict[str, Any], code: str) -> str:
+    """按基金类型/分类选择静态估值使用的汇率列。
+
+    [2026-12-18] woody 新增 QDII亚洲（港股）需用 hkd_cny_mid，原来 SQL 固定 usd_cny_mid 会算错。
+    规则与 common.resolve_fx / dynamic_valuation.get_base_data 保持一致：
+      欧元基金 -> eur_cny_mid；QDII日本 -> jpy_cny_mid；QDII亚洲 -> hkd_cny_mid；其余 -> usd_cny_mid
+    """
+    cat = (fund_config or {}).get('category', '')
+    if str(code) in _EUR_FUND_CODES:
+        col = 'eur_cny_mid'
+    elif cat == 'QDII日本':
+        col = 'jpy_cny_mid'
+    elif cat == 'QDII亚洲':
+        col = 'hkd_cny_mid'
+    else:
+        col = 'usd_cny_mid'
+    return col if col in _FX_COLS else 'usd_cny_mid'
+
+
 class StaticValuationCalculator:
     def __init__(self, db_manager):
         self.db = db_manager
@@ -30,10 +56,12 @@ class StaticValuationCalculator:
         conn = self.db._get_conn()
         try:
             # [AI-2026-06-28] 改用 unified_fund_history（废弃 fund_data）
-            query = """
+            # [2026-12-18] 汇率列按基金类型/分类动态选择（QDII亚洲->hkd_cny_mid 等）
+            fx_col = _fx_col_for(fund_config, code)
+            query = f"""
                 SELECT 
                     a.date, a.price as close, a.nav, 
-                    c.usd_cny_mid as exchange_rate,
+                    c.{fx_col} as exchange_rate,
                     b.position, b.hedge, b.calibration
                 FROM unified_fund_history a
                 LEFT JOIN fund_daily_factors b ON a.date = b.date AND a.fund_code = b.fund_code
@@ -227,10 +255,12 @@ class StaticValuationCalculator:
 
         conn = self.db._get_conn()
         try:
-            query = """
+            # [2026-12-18] 汇率列按基金类型/分类动态选择（QDII亚洲->hkd_cny_mid 等）
+            fx_col = _fx_col_for(fund_config, code)
+            query = f"""
                 SELECT
                     a.date, a.price as close, a.nav, a.static_val,
-                    c.usd_cny_mid as exchange_rate,
+                    c.{fx_col} as exchange_rate,
                     b.position, b.hedge, b.calibration
                 FROM unified_fund_history a
                 LEFT JOIN fund_daily_factors b ON a.date = b.date AND a.fund_code = b.fund_code
