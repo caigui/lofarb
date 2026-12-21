@@ -56,6 +56,7 @@ from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
 from datetime import datetime
+import traceback  # [2026-12-20] 模块级导入：/api/alert/arbitrage/scan 的 except 分支此前引用未导入的 traceback → NameError
 
 # Setup logging
 backend_dir = os.path.dirname(os.path.abspath(__file__))
@@ -832,6 +833,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️ [AFTER_HOURS] 盘后收盘价兜底调度器启动失败: {e}")
 
+    # [套利提醒] 定时扫描套利机会 → 钉钉推送（移植自 auto/palmmicro.py 提醒逻辑）。
+    # 总开关 ARB_ALERT_ENABLED=1 开启；默认关闭，避免未配置钉钉时打扰。
+    # 复用模块级 fund_service 实例，不重复启动行情线程。扫描仅交易时段执行。
+    if os.environ.get("ARB_ALERT_ENABLED", "0") == "1":
+        try:
+            from services.arbitrage_alert import run_scheduler as _arbitrage_alert_scheduler
+            _alert_interval = int(os.environ.get("ARB_ALERT_INTERVAL", "30"))
+            asyncio.create_task(_arbitrage_alert_scheduler(interval=_alert_interval, fund_service=fund_service))
+            logger.info(f"[套利提醒] 定时调度器已注册（每 {_alert_interval}s，交易时段内扫描，钉钉推送）")
+            system_status.add_milestone("INFO", "套利提醒调度器已启动（钉钉）")
+        except Exception as e:
+            logger.warning(f"⚠️ [套利提醒] 调度器启动失败: {e}")
+    else:
+        logger.info("[套利提醒] 未启用（设 ARB_ALERT_ENABLED=1 开启钉钉套利提醒）")
+
     # [AI-2026-08-25] 事件循环卡死自曝 watchdog（纯诊断，零业务逻辑）
     # 背景：IB/银河QMT 手动重连后 ~25s 事件循环被同步调用堵死（HTTP 全超时），进程随后无声崩溃。
     # 卡死 >15s 时自动把全线程栈写入 logs/watchdog_stall_*.txt，供定位阻塞行号。严禁删除——抓到根因前这是唯一现场取证手段。
@@ -1082,6 +1098,23 @@ async def get_dashboard(watchlist: str = None, category: str = None):
         logger.error(traceback.format_exc())  # 添加详细堆栈跟踪
         system_status.add_milestone("ERROR", msg)
         return JSONResponse(status_code=500, content={"status": "error", "message": msg})
+
+@app.get("/api/alert/arbitrage/scan")
+async def scan_arbitrage_alert(dry_run: bool = Query(True), force: bool = Query(False)):
+    """手动扫描套利机会并推送钉钉（移植自 auto 的提醒逻辑）。
+
+    - dry_run=true（默认）：只返回命中结果，不真发消息，用于验证。
+    - dry_run=false：真正发送钉钉；force=true 忽略去重。
+    """
+    try:
+        from services.arbitrage_alert import scan_and_alert as _scan
+        result = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: _scan(fund_service=fund_service, dry_run=dry_run, force=force))
+        return {"status": "ok", **result}
+    except Exception as e:
+        logger.error(f"[套利提醒] 手动扫描失败: {e}\n{traceback.format_exc()}")
+        return {"status": "error", "message": str(e)}
+
 
 @app.get("/api/status")
 async def get_status():

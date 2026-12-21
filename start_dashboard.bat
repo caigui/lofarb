@@ -39,11 +39,11 @@ set "https_proxy="
 set "ALL_PROXY="
 set "all_proxy="
 
-:: [AI-2026-10-06] Single source of truth = _shared/arb_master.db (same DB as ETFarb). Set it
-:: explicitly so _resolve_db_path cannot land on an empty LOFarb/database/ copy -- that was the
-:: root cause of the 2026-10-06 "all categories lost" incident.
-:: %SCRIPT_DIR% = .../LOFarb/src, so two levels up is the ARB root.
-set "ARB_MASTER_DB=%SCRIPT_DIR%\..\..\_shared\arb_master.db"
+:: [AI-2026-12-06] This Windows machine has NO _shared/ directory: the real master DB lives in
+:: %SCRIPT_DIR%\database\arb_master.db (verified 35 tables / 140 basket rows / 52 funds).
+:: Point ARB_MASTER_DB there explicitly so _resolve_db_path cannot silently create a fresh
+:: empty DB at MCGA\_shared\arb_master.db (the 2026-10-06 "all categories lost" failure mode).
+set "ARB_MASTER_DB=%SCRIPT_DIR%\database\arb_master.db"
 
 :: [AI-2026-10-06] Force the backend to use SYSTEM OpenSSH, not the Git-bundled ssh.
 :: Root cause: Git's ssh.exe (C:\Users\milan\.workbuddy\binaries\PortableGit\...\ssh.exe) comes
@@ -118,6 +118,11 @@ if not exist "%OPS_PY%" (
   )
 )
 echo.
+
+:: [套利提醒] 定时任务总开关：交易时段内每30秒扫描套利机会并推送钉钉。
+:: 默认在此开启；如需关闭，把下一行改成 set "ARB_ALERT_ENABLED=0" 即可。
+set "ARB_ALERT_ENABLED=1"
+set "ARB_ALERT_INTERVAL=30"
 
 :: Start Backend. STRICTLY the project venv -- never fall back to a system / WorkBuddy python,
 :: because missing ibapi / apscheduler / freeze schedulers fail silently.

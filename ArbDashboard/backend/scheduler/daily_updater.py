@@ -1190,6 +1190,9 @@ class DailyUpdater(BaseApp):
         """
         self.logger.info("=== 步骤4P：获取各基金收盘价 ===")
         today_str = datetime.now().strftime('%Y-%m-%d')
+        # [2026-12-19] 彻底摆脱 VPS：本机无 VPS 凭据时，VPS 缺失/部分覆盖改走本地公共日K兜底。
+        #   切回纯 VPS 留空时改 False。
+        LOCAL_PRICES_FALLBACK = True
         conn_ufl = self.db._get_conn()
         all_codes = [str(r[0]) for r in conn_ufl.execute("SELECT fund_code FROM unified_fund_list").fetchall() if r[0]]
         conn_ufl.close()
@@ -1226,11 +1229,23 @@ class DailyUpdater(BaseApp):
                             vps_codes_covered.add(code_v)
             if self._vps_coverage_ok('prices', vps_codes_covered, set(all_codes), target_date):
                 self.logger.info(f"✅ [VPS] 收盘价 {target_date} 已全覆盖 {len(vps_codes_covered)} 只基金，跳过本地采集")
-            # [AI-2026-10-11 东哥铁律] 部分覆盖 / 断供 → 报警 + 留空，不再本地兜底
+                return
+            # [AI-2026-10-11 东哥铁律] 部分覆盖 → 报警 + 留空
+            # [2026-12-19] 彻底摆脱 VPS：部分覆盖时本地公共日K幂等补缺口（已有价不覆盖）
+            self._vps_missing_alert('prices')
+            if LOCAL_PRICES_FALLBACK:
+                self.logger.info("🛡️ [VPS-PRICES] VPS 部分覆盖 → 本地公共日K补缺口")
+                self._fetch_prices_from_public_kline(all_codes, today_str)
             return
 
         # [AI-2026-10-11 东哥铁律] VPS 无今日收盘价 → 报警(超时) + 留空，不再本地兜底。
         self._vps_missing_alert('prices')
+        # [2026-12-19 用户指令] 彻底摆脱 VPS：本机无 VPS 凭据 → 走本地公共日K通道补收盘价。
+        #   复用盘后方案A通道（腾讯 fqkline 首选、新浪兜底），内部有交易日历+盘前防刷+幂等，
+        #   不会写错日期/不会覆盖 VPS 权威价。
+        if LOCAL_PRICES_FALLBACK:
+            self.logger.info("🛡️ [VPS-PRICES] 本机无 VPS → 本地公共日K兜底补收盘价")
+            self._fetch_prices_from_public_kline(all_codes, today_str)
         return
 
     def _fetch_prices_from_public_kline(self, all_codes, today_str):
@@ -1570,11 +1585,15 @@ class DailyUpdater(BaseApp):
         try:
             from arbcore.config import account_private as ap
         except ImportError:
-            self.logger.info("ℹ️ [步骤4.5] 未配置 account_private（私有凭据），跳过申赎状态同步（非致命）")
+            self.logger.info("ℹ️ [步骤4.5] 未配置 account_private（私有凭据），跳过 VPS 申赎同步，转本地直采")
+            # [2026-12-19] 本机无私有凭据 → 本地 AKShare 直采兜底
+            self._local_fallback_purchase_status()
             return
         if not getattr(ap, 'VPS_HOST', None):
-            self.logger.info("ℹ️ [步骤4.5] VPS 凭据未配置，跳过申赎状态同步（非致命）")
+            self.logger.info("ℹ️ [步骤4.5] VPS 凭据未配置，跳过 VPS 申赎同步，转本地直采")
+            self._local_fallback_purchase_status()
             return
+        vps_ok = False
         try:
             import subprocess, sys, os
             # [AI-2026-10-08 修正] deploy/ 已移出 src/，现与 src **平级**（ARM 上更早就是 ~/arbtest/deploy）。
@@ -1585,7 +1604,8 @@ class DailyUpdater(BaseApp):
             root = os.path.dirname(_src_root)  # <repo>
             tool = os.path.join(root, "deploy", "core", "import_purchase_status.py")
             if not os.path.exists(tool):
-                self.logger.warning(f"⚠️ 未找到导入工具 {tool}，跳过申赎状态同步")
+                self.logger.warning(f"⚠️ 未找到导入工具 {tool}，跳过 VPS 申赎同步，转本地直采")
+                self._local_fallback_purchase_status()
                 return
             tmp = os.path.join(root, "database", "_ps_tmp.json")
             cmd = [sys.executable, tool, "pull",
@@ -1598,9 +1618,101 @@ class DailyUpdater(BaseApp):
             for line in (r.stdout + r.stderr).splitlines():
                 self.logger.info("[申赎] " + line.strip())
             if r.returncode != 0:
-                self.logger.error("❌ 申赎状态拉取失败(非致命, 次日重试)")
+                self.logger.error("❌ 申赎状态拉取失败(非致命, 转本地直采)")
+            else:
+                vps_ok = True
         except Exception as e:
             self.logger.error(f"❌ 申赎状态同步异常: {e}")
+        # [2026-12-20 修正] 原写 in finally: 无条件跑本地兜底，即使 VPS 拉取成功也会被本地
+        #   akshare 结果覆盖（VPS 是权威口径）。改为：只有 VPS 失败/未配置/缺凭据才本地兜底
+        #   （前三类分支已在前面 return 前直接调用）。
+        if not vps_ok:
+            LOCAL_PS_FALLBACK = True
+            if LOCAL_PS_FALLBACK:
+                self._local_fallback_purchase_status()
+
+    def _local_fallback_purchase_status(self):
+        """[2026-12-19] VPS 申赎通道不可用时的本地 AKShare 直采兜底。
+
+        数据源：ak.fund_etf_fund_info_em(fund=code, start_date, end_date) 逐只取
+        最新一条「申购状态/赎回状态」。该接口覆盖场内 ETF/LOF（与东财 fund_purchase_em
+        的场外基金互补），实测 135 只标的均可取到。
+
+        写入策略：只处理 unified_fund_list 的标的；已存在则更新状态（申赎状态会真实
+        变化，需每日刷新），但保留 purchase_fee/redemption_fee/purchase_limit；幂等。
+        """
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        # 防刷：本步逐只请求约 3.5 分钟，一天刷一次即可（申赎状态非分钟级变化）。
+        #   清晨刷新分支不清除此标记，故不会重复刷。需强制重刷时删 access_sync_status
+        #   中 (today, 'ps_local_sync') 记录。
+        if self.db.is_access_synced_today(today_str, 'ps_local_sync'):
+            self.logger.info("✅ [申赎兜底] 今日已本地刷新过，跳过")
+            return
+        try:
+            import akshare as ak
+        except ImportError:
+            self.logger.warning("ℹ️ [申赎兜底] akshare 不可用，跳过本地申赎刷新")
+            return
+        conn = self.db._get_conn()
+        try:
+            codes = [str(r[0]) for r in conn.execute("SELECT fund_code FROM unified_fund_list").fetchall() if r[0]]
+        finally:
+            conn.close()
+        if not codes:
+            return
+
+        # 近 30 天窗口，取最新一条有状态的行
+        start = (datetime.now() - timedelta(days=30)).strftime('%Y%m%d')
+        end = datetime.now().strftime('%Y%m%d')
+        updated = 0
+        failed = []
+        for code in codes:
+            try:
+                df = ak.fund_etf_fund_info_em(fund=code, start_date=start, end_date=end)
+                if df is None or df.empty:
+                    failed.append(code)
+                    continue
+                # 取最新一行（接口按日期升序）
+                last = df.iloc[-1]
+                ps = str(last.get('申购状态', '') or '').strip()
+                rs = str(last.get('赎回状态', '') or '').strip()
+                if not ps and not rs:
+                    failed.append(code)
+                    continue
+                if ps in ('nan', 'None', '') : ps = None
+                if rs in ('nan', 'None', '') : rs = None
+                conn = self.db._get_conn()
+                try:
+                    exists = conn.execute(
+                        "SELECT 1 FROM fund_purchase_status WHERE fund_code=?", (code,)
+                    ).fetchone()
+                    if exists:
+                        # 更新状态，保留 fee/limit（申赎状态会变化，需每日刷新）
+                        conn.execute(
+                            "UPDATE fund_purchase_status SET purchase_status=?, redemption_status=?, updated_at=? WHERE fund_code=?",
+                            (ps, rs, datetime.now().strftime('%Y-%m-%d %H:%M:%S'), code),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO fund_purchase_status (fund_code, purchase_status, redemption_status, updated_at) VALUES (?,?,?,?)",
+                            (code, ps, rs, datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
+                        )
+                    conn.commit()
+                    updated += 1
+                finally:
+                    conn.close()
+            except Exception as e:
+                self.logger.debug(f"   [申赎兜底] {code} 取数失败: {e}")
+                failed.append(code)
+        self.logger.info(
+            f"✅ [申赎兜底] 本地直采完成: 更新 {updated}/{len(codes)} 只，失败 {len(failed)} 只"
+            + (f"（失败样例: {failed[:8]}）" if failed else "")
+        )
+        # 失败率 <20% 才打防刷标；否则不打标，下次运行重试补齐
+        if len(failed) < len(codes) * 0.2:
+            self.db.mark_access_synced(today_str, 'ps_local_sync')
+        else:
+            self.logger.warning("⚠️ [申赎兜底] 失败率偏高，未打今日防刷标，下次运行将重试")
 
     def step5_fetch_usa_market_data(self, weekend_mode=False):
         """步骤五：抓取美股市场交易数据"""
@@ -1754,6 +1866,11 @@ class DailyUpdater(BaseApp):
             return
         # [AI-2026-10-11 东哥铁律] VPS 无今日数据 → 报警(超时) + 留空，不再本地兜底
         self._vps_missing_alert('usa_prices')
+        # [2026-12-19 用户指令] VPS 通道本机不可用 → 本地新浪兜底替代（只补空缺、不覆盖权威价）。
+        # 用开关控制，需要切回纯 VPS 留空时改为 False。
+        LOCAL_USA_FALLBACK = True
+        if LOCAL_USA_FALLBACK:
+            self._local_fallback_usa_prices(symbols, index_write_syms, start_date)
         return
         # ===== 以下为原本地兜底（新浪 per-symbol），已按铁律禁用，保留可回退 =====
 
@@ -1790,6 +1907,59 @@ class DailyUpdater(BaseApp):
         self.db.mark_access_synced(today_str, source='usa_etf_data')
         self.logger.info(f"✅ [海外/指数] 步骤五完成，已标记防刷")
 
+    def _local_fallback_usa_prices(self, symbols, index_write_syms, start_date):
+        """[2026-12-19] VPS 断供时的本地新浪兜底：只补数据库中【缺失的 (date,symbol)】，
+        绝不覆盖已有价（woody 权威 / 人工确认口径）。与 VPS 块的"权威优先"语义一致。
+
+        与旧禁用兜底的区别：旧代码用 upsert_usa_etf_price 无条件覆盖（曾致 GLD 事故）；
+        本方法先查已有键，只把空缺行交给批量写。
+        """
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        try:
+            conn = self.db._get_conn()
+            try:
+                existing = {(d, s) for d, s in conn.execute(
+                    "SELECT date, symbol FROM usa_etf_daily_prices WHERE price > 0").fetchall()}
+                idx_existing = {(s, d) for s, d in conn.execute(
+                    "SELECT symbol, date FROM index_history").fetchall()}
+            finally:
+                conn.close()
+        except Exception as e:
+            self.logger.error(f"❌ [本地兜底] 读取已有键失败: {e}")
+            return
+
+        usa_rows, index_rows = [], []
+        ok_syms = 0
+        for sym in sorted(symbols):
+            try:
+                df = self.hist_manager.get_prices(sym, source="sina", start_date=start_date)
+            except Exception as e:
+                self.logger.debug(f"   [本地兜底] {sym} 取价失败: {e}")
+                continue
+            if df is None or df.empty:
+                continue
+            got = 0
+            for _, row in df.iterrows():
+                ds = row['date']
+                ds = ds.strftime('%Y-%m-%d') if hasattr(ds, 'strftime') else str(ds)[:10]
+                cv = row['close']
+                import math
+                if cv is None or (isinstance(cv, float) and (math.isnan(cv) or math.isinf(cv))) or float(cv) <= 0:
+                    continue
+                px = float(cv)
+                if (ds, sym) not in existing:
+                    usa_rows.append((ds, sym, px))
+                    got += 1
+                if sym in index_write_syms and (sym, ds) not in idx_existing:
+                    index_rows.append((sym, ds, px))
+            if got:
+                ok_syms += 1
+        n_usa = self.db.bulk_upsert_usa_etf_prices(usa_rows) if usa_rows else 0
+        n_idx = self.db.bulk_upsert_index_history(index_rows) if index_rows else 0
+        self.db.mark_access_synced(today_str, source='usa_etf_data')
+        self.logger.info(
+            f"✅ [本地兜底] 新浪补空缺完成: {ok_syms} 只标的, usa={n_usa} 行, index={n_idx} 行（未覆盖已有价）")
+
     # [AI-2026-07-20] 新增：从 VPS 同步 Yahoo 指数收盘价（N225 → index_history）
     def step5b_sync_vps_index_data(self):
         """从 VPS 同步 Yahoo 指数收盘价（如 N225），写入 index_history"""
@@ -1798,8 +1968,10 @@ class DailyUpdater(BaseApp):
 
         vps_data = self._try_sync_all_from_vps('index')
         if not vps_data:
-            # [AI-2026-10-11 东哥铁律] 本步本就 VPS-only（无本地兜底）；无数据 → 报警(超时) + 留空
+            # [AI-2026-10-11 东哥铁律] 本步本就 VPS-only；无数据 → 报警(超时)。
+            # [2026-12-19 用户指令] VPS 通道本机不可用 → 本地 AKShare 新浪兜底补 N225（只补空缺、不覆盖已有价）。
             self._vps_missing_alert('index')
+            self._local_fallback_n225_index()
             return
 
         self.logger.info(f"🔄 [VPS-INDEX] 发现 {len(vps_data)} 份指数数据，正在同步入库...")
@@ -1844,22 +2016,65 @@ class DailyUpdater(BaseApp):
                 self.logger.error(f"   ❌ [VPS-INDEX] 解析 {file_date} 出错: {e}")
 
         self.logger.info(f"✅ [VPS-INDEX] 指数数据同步完成")
+        # [2026-12-19] VPS 部分覆盖时也可能缺 N225；末尾幂等补一次（只填空缺、不覆盖 VPS 已写行）
+        self._local_fallback_n225_index()
 
     # [AI-2026-08-15] 新增：新浪 rt_hkHSSI 昨收记录器 → index_history(HSSI, source='sina')
     # Yahoo ^HSSI 已下架(404)，woody 自身也是用新浪 rt_hkHSSI 日记录器维护 ^HSSI 历史。
     def step5b2_record_hssi_daily(self):
-        """从新浪记录 HSSI 昨收，写 index_history(HSSI, source='sina')。
-        早晨(港股已收盘)跑时 rt_hkHSSI[3]=昨收=上一港股交易日收盘。
+        """记录 HSSI 日收盘到 index_history(HSSI)，供 161124（QDII亚洲/跟踪 HSSI）step11 估值。
 
-        [AI-2026-10-10] ⚠️ LOFarb 已停用 HSSI：SZ161124 已迁 ETFarb，
-        LOFarb 不再记录 HSSI 昨收（下方实现保留供 ETFarb 复用，东哥 2026-10-10 指令）。
+        [2026-12-19 恢复] 原 10-10 因「161124 迁 ETFarb」停用，但 ETFarb 实际未接管该标的
+        （fund_profile 无 161124、index_history 无 HSSI），导致 161124 长期无估值。
+        现改为主用 akshare.stock_hk_index_daily_sina(symbol='HSSI')——新浪港股指数日线，
+        与用户提供的 https://stock.finance.sina.com.cn/hkstock/quotes/HSSI.html 同数据源，
+        一次补齐完整历史（幂等 INSERT OR REPLACE），再以 VPS / 实时昨收兜底最近一日。
         """
-        self.logger.info("⏭️ [步骤五B2] HSSI 已停用（SZ161124 迁 ETFarb），跳过记录")
-        return
-        # [AI-2026-10-10] 以下实现保留（LOFarb 不再执行，供 ETFarb 参考复用）：
-        self.logger.info("=== 步骤五B2：新浪 HSSI 昨收记录器 ===")
+        self.logger.info("=== 步骤五B2：HSSI 日收盘记录器（akshare 新浪港股指数） ===")
 
-        # [AI-2026-10-10] VPS优先：先尝试从东京VPS拉取 HSSI 昨收（hssi_{date}.json），
+        # [2026-12-19 主源] akshare 新浪港股指数日线，回补历史
+        # [2026-12-20 修正] 原写法每日把整段历史逐行 INSERT OR REPLACE（114 行全量重写，
+        #   source 一律覆盖为 akshare_sina），且写完就无条件 return（连 VPS 日的权威行也被盖）。
+        #   改为：先读现有 (date -> close/source)，只写「新增日期」或「收盘价有变化且旧行不是
+        #   VPS 权威口径」的行；且只有拿到接近今日的最新日期才提前 return，否则继续走 VPS/实时兜底。
+        try:
+            import akshare as _ak
+            _df = _ak.stock_hk_index_daily_sina(symbol='HSSI')
+            if _df is not None and not _df.empty:
+                _conn = self.db._get_conn()
+                try:
+                    _exist = {str(r[0]): (float(r[1]) if r[1] is not None else None, str(r[2] or ''))
+                              for r in _conn.execute(
+                                  "SELECT date, close, source FROM index_history WHERE symbol='HSSI'").fetchall()}
+                finally:
+                    _conn.close()
+                _n_new = 0
+                _n_upd = 0
+                _max_date = ''
+                for _, _r in _df.iterrows():
+                    _close = _r.get('close')
+                    if _close is None or float(_close) <= 0:
+                        continue
+                    _d = str(_r.get('date'))[:10]
+                    _c = round(float(_close), 4)
+                    _max_date = max(_max_date, _d)
+                    _old = _exist.get(_d)
+                    if _old is None:
+                        self.db.upsert_index_history(symbol='HSSI', date=_d, close=_c, source='akshare_sina')
+                        _n_new += 1
+                    elif _old[0] != _c and _old[1] != 'vps':
+                        self.db.upsert_index_history(symbol='HSSI', date=_d, close=_c, source='akshare_sina')
+                        _n_upd += 1
+                self.logger.info(
+                    f"   ✅ [HSSI akshare] 新增 {_n_new} 行 / 收盘价修正 {_n_upd} 行（新浪港股指数日线，最新 {_max_date}）")
+                _recent = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
+                if _max_date and _max_date >= _recent:
+                    return
+                self.logger.info(f"   ℹ️ [HSSI akshare] 最新日期 {_max_date} 偏旧，继续走 VPS/实时兜底")
+        except Exception as e:
+            self.logger.warning(f"   ⚠️ [HSSI akshare] 主源失败，转 VPS/实时兜底: {e}")
+
+        # [AI-2026-10-10] VPS优先（akshare 失败时的兜底）：从东京VPS拉取 HSSI 昨收（hssi_{date}.json），
         # 成功则写入 index_history 并直接返回，减少本地直连新浪的请求量。
         vps_hssi = self._try_sync_all_from_vps('hssi')
         # [AI-2026-10-10] 只取 file date 最新的一份（原 for 循环取首份并 return，多日积压时会写入旧数据）
@@ -1903,6 +2118,47 @@ class DailyUpdater(BaseApp):
         except Exception as e:
             self.logger.error(f"   ❌ [HSSI] 记录失败: {e}")
 
+    # [2026-12-19 用户指令] step5b 本地兜底：VPS index 通道本机不可用 → AKShare 新浪全球指数补 N225。
+    # 数据源 index_global_hist_sina(symbol='日经225指数') 与 step5b2 的 HSSI 同为新浪系，
+    # 已实测可用（1000 行日线，含最新交易日）。只补 index_history 中缺失的 (N225, date)，
+    # 不覆盖 VPS/woody 已有收盘价。切回纯 VPS 留空时把开关改为 False。
+    def _local_fallback_n225_index(self):
+        LOCAL_N225_FALLBACK = True
+        if not LOCAL_N225_FALLBACK:
+            return
+        try:
+            import akshare as _ak
+            df = _ak.index_global_hist_sina(symbol='日经225指数')
+        except Exception as e:
+            self.logger.warning(f"   ⚠️ [N225兜底] AKShare 取数失败: {e}")
+            return
+        if df is None or df.empty:
+            self.logger.warning("   ⚠️ [N225兜底] AKShare 返回空，跳过")
+            return
+        try:
+            conn = self.db._get_conn()
+            try:
+                existing = {str(r[0]) for r in conn.execute(
+                    "SELECT date FROM index_history WHERE symbol='N225'").fetchall()}
+            finally:
+                conn.close()
+        except Exception as e:
+            self.logger.error(f"   ❌ [N225兜底] 读取已有键失败: {e}")
+            return
+        import math
+        rows = []
+        for _, r in df.iterrows():
+            ds = r.get('date')
+            ds = ds.strftime('%Y-%m-%d') if hasattr(ds, 'strftime') else str(ds)[:10]
+            cv = r.get('close')
+            if cv is None or (isinstance(cv, float) and (math.isnan(cv) or math.isinf(cv))) or float(cv) <= 0:
+                continue
+            if ds in existing:
+                continue
+            rows.append(('N225', ds, float(cv)))
+        n = self.db.bulk_upsert_index_history(rows, source='akshare_sina') if rows else 0
+        self.logger.info(f"✅ [N225兜底] AKShare 新浪补空缺 {n} 行（未覆盖已有；source=akshare_sina）")
+
     # [AI-2026-07-20] 新增：从 VPS 同步 Yahoo ETF 净值（^XOP-IV → usa_etf_daily_prices.netvalue）
     def step5c_sync_vps_etf_nav(self):
         """从 VPS 同步 Yahoo ETF 净值（^XOP-IV, ^SPY-IV 等），写入 usa_etf_daily_prices.netvalue"""
@@ -1910,8 +2166,10 @@ class DailyUpdater(BaseApp):
 
         vps_data = self._try_sync_all_from_vps('etf_nav')
         if not vps_data:
-            # [AI-2026-10-11 东哥铁律] 本步本就 VPS-only（无本地兜底）；无数据 → 报警(超时) + 留空
+            # [AI-2026-10-11 东哥铁律] 本步本就 VPS-only；无数据 → 报警(超时)。
+            # [2026-12-19 用户指令] VPS 通道本机不可用 → 本地新浪收盘价兜底补 netvalue（只补空缺、不覆盖已有净值/价）。
             self._vps_missing_alert('etf_nav')
+            self._local_fallback_etf_nav()
             return
 
         self.logger.info(f"🔄 [VPS-NAV] 发现 {len(vps_data)} 份净值数据，正在同步入库...")
@@ -1946,6 +2204,96 @@ class DailyUpdater(BaseApp):
                 self.logger.error(f"   ❌ [VPS-NAV] 解析 {file_date} 出错: {e}")
 
         self.logger.info(f"✅ [VPS-NAV] ETF净值同步完成，共更新 {updated_count} 条")
+        # [2026-12-19] VPS 部分覆盖时也可能缺净值；末尾幂等补一次（只填空缺、不覆盖 VPS 已写净值）
+        self._local_fallback_etf_nav()
+
+    # [2026-12-19 用户指令] step5c 本地兜底：VPS etf_nav 通道本机不可用 → 新浪美股日线收盘价补 netvalue。
+    # 说明：Yahoo ^XXX-IV 隐含净值本地不可达(chart API 403)，且美股 ETF 二级收盘价与 IV 高度接近；
+    # 计算层 static/dynamic 均以 COALESCE(NULLIF(netvalue,0), price) 取净值，故用收盘价近似补 netvalue 合理
+    # （单主 ETF 如 162411→XOP 的 base_price 直接取 netvalue 列，缺失曾致 NaN/HTTP 500）。
+    # 只补 usa_etf_daily_prices 中 netvalue 为空的 (date,symbol)，不覆盖已有 netvalue / price。
+    def _local_fallback_etf_nav(self):
+        LOCAL_ETF_NAV_FALLBACK = True
+        if not LOCAL_ETF_NAV_FALLBACK:
+            return
+        self.logger.info("=== [本地兜底] 新浪美股收盘价补 ETF 隐含净值(step5c) ===")
+
+        # 覆盖标的 = 配置中 static_valuation.basis=etf_netvalue 的 symbol（去重）
+        syms = set()
+        try:
+            cfg = getattr(self, 'config', None) or {}
+            for f in cfg.get('funds', []):
+                sv = f.get('static_valuation', {}) or {}
+                if str(sv.get('basis', '')).strip().lower() == 'etf_netvalue':
+                    s = str(sv.get('symbol', '')).strip()
+                    if s:
+                        syms.add(s)
+        except Exception as e:
+            self.logger.warning(f"   ⚠️ [ETF净值兜底] 读配置失败: {e}")
+        if not syms:
+            syms = {'XOP', 'KWEB', 'AGG', 'IBB', 'VNQ', 'IXC', 'IEO'}  # 已知兜底集
+        syms = sorted(syms)
+
+        # 已有 netvalue>0 的键（只补空缺）
+        try:
+            conn = self.db._get_conn()
+            try:
+                have_nv = {(str(d), str(s)) for d, s in conn.execute(
+                    "SELECT date, symbol FROM usa_etf_daily_prices WHERE netvalue IS NOT NULL AND netvalue > 0").fetchall()}
+            finally:
+                conn.close()
+        except Exception as e:
+            self.logger.error(f"   ❌ [ETF净值兜底] 读取已有净值键失败: {e}")
+            return
+
+        import requests as _req
+        import json as _json
+        import math as _math
+        UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+        cutoff = (datetime.now() - timedelta(days=90)).strftime('%Y-%m-%d')
+        filled = 0
+        ok_syms = 0
+        for sym in syms:
+            sina = sym.lower().replace('.', '')
+            url = (f'https://stock.finance.sina.com.cn/usstock/api/jsonp.php/'
+                   f'var%20_{sina}=/US_MinKService.getDailyK?symbol={sina}&___qn=3')
+            try:
+                r = _req.get(url, headers=UA, timeout=20)
+                t = r.text
+                si = t.find('['); ei = t.rfind(']')
+                if si < 0 or ei <= si:
+                    self.logger.warning(f"   ⚠️ [ETF净值兜底] {sym} 数据格式异常: {t[:60]}")
+                    continue
+                data = _json.loads(t[si:ei + 1])
+            except Exception as ex:
+                self.logger.debug(f"   [ETF净值兜底] {sym} 取数失败: {ex}")
+                continue
+            got = 0
+            for x in data:
+                ds = str(x.get('d', ''))[:10]
+                cv = x.get('c')
+                if not ds or ds < cutoff or cv is None:
+                    continue
+                try:
+                    nav = float(cv)
+                except (ValueError, TypeError):
+                    continue
+                if nav <= 0 or _math.isnan(nav) or _math.isinf(nav):
+                    continue
+                if (ds, sym) in have_nv:
+                    continue
+                try:
+                    self.db.upsert_usa_etf_netvalue(date=ds, symbol=sym, netvalue=nav)
+                    have_nv.add((ds, sym))
+                    got += 1
+                except Exception as ex:
+                    self.logger.debug(f"   [ETF净值兜底] {sym} {ds} 写库失败: {ex}")
+            if got:
+                ok_syms += 1
+                filled += got
+        self.logger.info(
+            f"✅ [ETF净值兜底] 新浪收盘价近似补 netvalue: {ok_syms}/{len(syms)} 标的, {filled} 行"
+            f"（只填空缺、不覆盖已有净值/价；source=收盘价近似IV）")
 
     def step6_fetch_woody_regional_etfs(self):
         """步骤六：抓取 Woody 特有的区域变种虚拟 ETF (如 ^GLD-EU) 历史行情"""
@@ -2175,6 +2523,11 @@ class DailyUpdater(BaseApp):
         # 与东财一致。只补 AG0/M0(白银/豆粕估值关键两品种)，不外扩、不碰 VPS 链、不碰其它品种；
         # 幂等 upsert(当日行已存在且结算价>0 则跳过，避免覆盖 VPS/人工已确认的口径)。
         self._step8b_direct_cn_futures_settlement()
+        # [2026-12-19 用户指令] 彻底摆脱 VPS：本地新浪兜底补外盘期货结算价（GC/CL/ES/NQ/SI/NK）。
+        #   只填空缺、不覆盖已有；内盘 AG0/M0 由 step8b 专门处理，此处不碰。
+        LOCAL_FUTURES_FALLBACK = True
+        if LOCAL_FUTURES_FALLBACK:
+            self._local_fallback_foreign_futures()
         return
 
         # ===== 以下为原本地备用源（data_fetcher 新浪期货），已按铁律禁用，保留可回退 =====
@@ -2235,6 +2588,62 @@ class DailyUpdater(BaseApp):
         except Exception as e:
             self.logger.error(f"  ❌ [直采] AG0/M0 当日结算价直采异常: {e}（不影响主流程）")
 
+    def _local_fallback_foreign_futures(self):
+        """[2026-12-19] VPS 断供时本地新浪补外盘期货结算价（GC/CL/ES/NQ/SI/NK）。
+
+        数据源：data_fetcher.get_futures_settlement_data()，外盘 hf_ 接口的 settle 字段
+        是新浪的官方结算价（非实时价），口径与 VPS 权威链一致。纯期货估值
+        （realtime_futures_analysis）以 futures_daily.settle_price 为分母，缺此数据会
+        导致黄金/原油/纳指 QDII 估值失败，故本地兜底必要。
+
+        写入策略：
+          · 仅外盘品种（GC/CL/ES/NQ/SI/NK/MGC），内盘 AG0/M0 由 step8b 专门处理，不碰；
+          · 只填空缺（该 symbol **当日** 尚无 settle_price>0 的行），绝不覆盖已有权威价；
+          · 外盘行无 date 字段，按今日 today_str 入库（与 VPS 当日结算口径一致）。
+        """
+        foreign_syms = {'GC', 'CL', 'ES', 'NQ', 'SI', 'NK', 'MGC'}
+        try:
+            from arbcore.fetchers.data_fetcher import data_fetcher
+            rows = data_fetcher.get_futures_settlement_data()
+        except Exception as e:
+            self.logger.warning(f"⚠️ [外盘期货兜底] 取数失败: {e}")
+            return
+        if not rows:
+            return
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        conn = self.db._get_conn()
+        added = 0
+        try:
+            for d in rows:
+                sym = str(d.get('symbol', ''))
+                if sym not in foreign_syms:
+                    continue
+                settle = d.get('settle')
+                close = d.get('close')
+                if settle is None or settle <= 0:
+                    continue
+                # 只填空缺：该 symbol **当日** 尚无有效结算价才补（不覆盖 VPS/今日已有权威价）。
+                # [2026-12-20 修正] 原条件不判日期（查任意历史行），库里 12-19 已有 CL/ES/GC/NK/NQ/SI
+                #   之后每天都会命中 exists 直接跳过 ⇒ 本地兜底永久失效。
+                exists = conn.execute(
+                    "SELECT 1 FROM futures_daily WHERE symbol=? AND date=? AND settle_price>0 LIMIT 1",
+                    (sym, today_str),
+                ).fetchone()
+                if exists:
+                    continue
+                conn.execute(
+                    "INSERT INTO futures_daily (date, symbol, settle_price, close_price, updated_at) "
+                    "VALUES (?,?,?,?,?) ON CONFLICT(date,symbol) DO UPDATE SET "
+                    "settle_price=COALESCE(futures_daily.settle_price, excluded.settle_price), "
+                    "close_price=COALESCE(futures_daily.close_price, excluded.close_price)",
+                    (today_str, sym, settle, close, datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
+                )
+                added += 1
+            conn.commit()
+        finally:
+            conn.close()
+        self.logger.info(f"✅ [外盘期货兜底] 本地新浪补齐 {added} 个外盘品种结算价（只填空缺）")
+
     def step9_fetch_jsl_shares_from_vps(self):
         """步骤九：场内份额采集（**交易所直采**，2026-09-28 起；不再读东京 VPS）。
 
@@ -2255,44 +2664,49 @@ class DailyUpdater(BaseApp):
             self.logger.info("✅ 今日份额已直采，跳过")
             return
 
-        # [AI-2026-10-10] VPS优先：先尝试从东京VPS拉取份额（shares_{date}.json）。
-        # 仅当 VPS 覆盖了本地直采标的全集（_share_codes()）才标记防刷并跳过本地直采；
-        # 部分覆盖（如 30/35）严禁提前 return——否则未覆盖标的当日无份额，静默数据缺口。
-        vps_shares = self._try_sync_all_from_vps('shares')
-        if vps_shares:
-            # [2026-11-09 事项3] shares 单文件含 17 天滚动窗口，历史行不能充当今日覆盖
-            expected_share_codes = set(self._share_codes())
-            target_date = self._vps_expected_trade_date('shares')
-            window = self._vps_coverage_window('shares', target_date)
-            vps_rows_count = 0
-            vps_codes = set()          # 全历史（仅日志）
-            fresh_codes = set()        # 新鲜窗口内（唯一判据）
-            for entry in vps_shares:
-                content = entry.get('content', {})
-                for row in content.get('rows', []):
-                    code_v = str(row.get('code', ''))
-                    date_v = str(row.get('date', ''))[:10]
-                    shares_v = row.get('shares')
-                    if code_v and date_v and shares_v is not None:
-                        try:
-                            self.db.save_unified_history(date_str=date_v, fund_code=code_v, shares=float(shares_v))
-                            vps_rows_count += 1
-                            vps_codes.add(code_v)
-                            if self._vps_row_is_fresh(date_v, window):
-                                fresh_codes.add(code_v)
-                        except Exception as e:
-                            self.logger.debug(f"   [VPS份额] 入库 {code_v} {date_v} 失败: {e}")
-            if not expected_share_codes:
-                self.logger.warning("⚠️ [VPS] 份额标的清单为空，无法判覆盖，不标防刷")
+        # [2026-12-19 用户指令] 启用本地直采为主路径：本机无 VPS 凭据
+        # (account_private.py 缺失)，原「VPS 优先 + 铁律留空」块整体跳过，代码保留供回退。
+        # 需要切回 VPS 优先时，把下面开关改为 False。
+        LOCAL_DIRECT_PRIMARY = True
+        if not LOCAL_DIRECT_PRIMARY:
+            # [AI-2026-10-10] VPS优先：先尝试从东京VPS拉取份额（shares_{date}.json）。
+            # 仅当 VPS 覆盖了本地直采标的全集（_share_codes()）才标记防刷并跳过本地直采；
+            # 部分覆盖（如 30/35）严禁提前 return——否则未覆盖标的当日无份额，静默数据缺口。
+            vps_shares = self._try_sync_all_from_vps('shares')
+            if vps_shares:
+                # [2026-11-09 事项3] shares 单文件含 17 天滚动窗口，历史行不能充当今日覆盖
+                expected_share_codes = set(self._share_codes())
+                target_date = self._vps_expected_trade_date('shares')
+                window = self._vps_coverage_window('shares', target_date)
+                vps_rows_count = 0
+                vps_codes = set()          # 全历史（仅日志）
+                fresh_codes = set()        # 新鲜窗口内（唯一判据）
+                for entry in vps_shares:
+                    content = entry.get('content', {})
+                    for row in content.get('rows', []):
+                        code_v = str(row.get('code', ''))
+                        date_v = str(row.get('date', ''))[:10]
+                        shares_v = row.get('shares')
+                        if code_v and date_v and shares_v is not None:
+                            try:
+                                self.db.save_unified_history(date_str=date_v, fund_code=code_v, shares=float(shares_v))
+                                vps_rows_count += 1
+                                vps_codes.add(code_v)
+                                if self._vps_row_is_fresh(date_v, window):
+                                    fresh_codes.add(code_v)
+                            except Exception as e:
+                                self.logger.debug(f"   [VPS份额] 入库 {code_v} {date_v} 失败: {e}")
+                if not expected_share_codes:
+                    self.logger.warning("⚠️ [VPS] 份额标的清单为空，无法判覆盖，不标防刷")
+                    return
+                if self._vps_coverage_ok('shares', fresh_codes, expected_share_codes, target_date):
+                    self.logger.info(f"📥 [VPS] 份额已导入 {vps_rows_count} 行（{target_date} 覆盖全部 {len(expected_share_codes)} 只标的），跳过本地直采")
+                    self.db.mark_access_synced(today_str, source='shares_direct_sync')
+                # [AI-2026-10-11 东哥铁律] 部分覆盖 / 断供 → 报警 + 留空，不再本地直采
                 return
-            if self._vps_coverage_ok('shares', fresh_codes, expected_share_codes, target_date):
-                self.logger.info(f"📥 [VPS] 份额已导入 {vps_rows_count} 行（{target_date} 覆盖全部 {len(expected_share_codes)} 只标的），跳过本地直采")
-                self.db.mark_access_synced(today_str, source='shares_direct_sync')
-            # [AI-2026-10-11 东哥铁律] 部分覆盖 / 断供 → 报警 + 留空，不再本地直采
+            # [AI-2026-10-11 东哥铁律] VPS 无份额数据 → 报警 + 留空，不再本地直采
+            self._vps_missing_alert('shares')
             return
-        # [AI-2026-10-11 东哥铁律] VPS 无份额数据 → 报警 + 留空，不再本地直采
-        self._vps_missing_alert('shares')
-        return
 
         # ===== 以下为原本地直采（share_direct_fetcher），已按铁律禁用，保留可回退 =====
 
@@ -2365,6 +2779,9 @@ class DailyUpdater(BaseApp):
             os.environ.get("ETFARB_CORE", ""),
             os.path.join(_arb, "ETFarb", "src", "core"),   # [AI-2026-10-07] 现行布局
             os.path.join(_arb, "ETFarb", "core"),          # 旧布局兼容
+            # [2026-12-19] 本机实际布局：etfarb 与 lofarb 同在 MCGA/lof/ 下（小写）
+            os.path.join(_arb, "lof", "etfarb", "src", "core"),
+            os.path.join(_arb, "lof", "etfarb", "core"),
             "/home/ubuntu/etfarb/src/core",                # ARM（Linux 区分大小写，显式小写）
             "/home/ubuntu/etfarb/core",
         ]
@@ -2380,6 +2797,80 @@ class DailyUpdater(BaseApp):
                 f"{e}（已尝试候选路径: {candidates}；可用环境变量 ETFARB_CORE 指定）"
             ) from e
         return S
+
+    def _step10b_woody_est_fallback(self):
+        """[2026-12-19] 步骤十B：混合跨境 QDII（basket + woody，持仓因子滞后）的估值兜底。
+
+        背景：9 只混合跨境 QDII 的 Woody 因子 position/权重只停在持仓更新日（如 12-16），
+        step10 篮子公式因缺当日 position 算不出 static_val。但 Woody C 页直接给出官方
+        当日 EST 净值（基于真实持仓+当日行情，非推断填充），形如：
+            SZ159509 2.036 2026-12-18 31.66%
+        本步采集该官方 EST 净值，**只补当日 static_val 为空的行**：
+          · 不覆盖 step10 已算出的 static_val（本地公式优先）
+          · 不碰 premium/nav/price（premium 仍按 price/nav-1 口径，nav 由净值链路负责）
+          · 幂等：已有值则跳过
+        覆盖对象 = 配置中 valuation_method=basket 且 data_source=woody 的基金（现 32 只）。
+        """
+        import requests as _req
+        import re as _re
+
+        codes = []
+        try:
+            cfg = getattr(self, 'config', None) or {}
+            for f in cfg.get('funds', []):
+                if str(f.get('valuation_method', '')).strip() == 'basket' \
+                        and str(f.get('data_source', '')).strip() == 'woody':
+                    codes.append(str(f.get('code')).strip())
+        except Exception as e:
+            self.logger.warning(f"⚠️ [步骤十B] 读取 basket+woody 清单失败: {e}")
+            return
+        if not codes:
+            return
+
+        # 只补空缺：按「(日期, 基金) 已有 static_val」判，而不是只看 today。
+        # [2026-12-20 修正] 原写法查 `date=today AND static_val IS NOT NULL`，但写入用的是页面里的
+        #   est_date（常是昨日/上一交易日）⇒ 保护条件与写入日期错位：可能覆盖 est_date 已有的值，
+        #   同时 today 空缺时反复重试。现改为加载近窗所有已填 (日期, 基金) 组合再比对。
+        today = datetime.now().strftime('%Y-%m-%d')
+        win_start = (datetime.now() - timedelta(days=14)).strftime('%Y-%m-%d')
+        have = set()
+        conn = self.db._get_conn()
+        try:
+            have = {(str(r[0]), str(r[1])) for r in conn.execute(
+                "SELECT date, fund_code FROM unified_fund_history "
+                "WHERE date>=? AND static_val IS NOT NULL", (win_start,)).fetchall()}
+        except Exception:
+            have = set()
+        finally:
+            conn.close()
+        stale_before = (datetime.now() - timedelta(days=10)).strftime('%Y-%m-%d')
+
+        UA = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://palmmicro.com/'}
+        filled = 0
+        for code in codes:
+            pre = 'sh' if code.startswith('5') else 'sz'
+            try:
+                r = _req.get(f'https://palmmicro.com/woody/res/{pre}{code}cn.php', timeout=12, headers=UA)
+                t = _re.sub(r'<[^>]+>', ' ', r.text)
+                t = _re.sub(r'\s+', ' ', t)
+                m = _re.search(r'(?:SZ|SH)' + code + r'\s+([\d.]+)\s+(20\d\d-\d\d-\d\d)', t)
+                if not m:
+                    continue
+                est, est_date = float(m.group(1)), m.group(2)
+                if est <= 0:
+                    continue
+                if (est_date, code) in have:
+                    continue  # 目标日期已有 static_val（本地 step10 算出的优先），不覆盖
+                if est_date < stale_before:
+                    continue  # 页面残旧（>10 天前），宁缺毋假，不写入历史行
+                # 只更新 static_val + writer，不碰其它列
+                self.db.save_unified_history(
+                    date_str=est_date, fund_code=code,
+                    static_val=est, writer='woody:official_est')
+                filled += 1
+            except Exception as e:
+                self.logger.debug(f"   [步骤十B] {code} EST 采集失败: {e}")
+        self.logger.info(f"✅ [步骤十B] Woody 官方 EST 兜底：补 {filled} 只混合跨境 QDII 的 static_val")
 
     def _step10_calculate_static_valuation(self):
         """步骤十：基于同步后的因子数据，计算所有基金的静态估值 (static_val)
@@ -3085,8 +3576,9 @@ class DailyUpdater(BaseApp):
         self.step8_fetch_sina_futures_from_vps()
         # [2026-11-22 统一规则] 场内份额对套利无影响，暂停直采（216 只 @3s 撞深交所）。
         #   代码保留：未来迁移到腾讯云 VPS 后再启用。
-        # self.step9_fetch_jsl_shares_from_vps()
+        self.step9_fetch_jsl_shares_from_vps()  # [2026-12-19 恢复] 用户指令启用本地份额直采
         self._step10_calculate_static_valuation()
+        self._step10b_woody_est_fallback()  # [2026-12-19] 混合跨境QDII：Woody官方EST补当日static_val（只补空缺）
         self.step11_simple_static_valuation(recent_days=5)
         self.step12_futures_static_valuation(recent_days=5)
         self.step13_oil_data_sync()

@@ -19,3 +19,4 @@ akshare                # 历史数据回采（A股/美股等）
 futu-api               # 富途行情（代码内 import futu）
 xtquant                # 国金QMT 实时行情与交易
 ibapi                  # IB 盈透行情
+DingtalkChatbot        # 钉钉自定义机器人推送（services/arbitrage_alert.py + dingtalk_utils.py）

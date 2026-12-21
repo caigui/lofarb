@@ -538,6 +538,10 @@ const allColumns: DataTableColumns<any> = [
         // 限购 → 显示具体金额（如限50万），不再显示模糊的"限大额"
         shortText = formatPurchaseLimit(limit)
         type = 'warning'
+      } else if (status.includes('场内')) {
+        // [2026-12-19] ETF 场内买入/场内交易是正常可交易状态，按原文展示
+        shortText = '场内'
+        type = 'info'
       } else if (status.includes('开放')) {
         shortText = '开放'
         type = 'success'
@@ -557,7 +561,12 @@ const allColumns: DataTableColumns<any> = [
       const status = row.redemption_status || '未知'
       let shortText = status
       let type = 'warning'
-      if (status.includes('开放')) {
+      // [2026-12-19] ETF 真实状态含「场内交易/场内买入/场内卖出」等，属可场内买卖，
+      // 不能被旧逻辑「非开放即暂停」误显示成暂停。内场状态按原文展示、标 info。
+      if (status.includes('场内')) {
+        shortText = '场内'
+        type = 'info'
+      } else if (status.includes('开放')) {
         if (status.includes('限大额')) {
           shortText = '限大额'
           type = 'warning'
@@ -565,9 +574,9 @@ const allColumns: DataTableColumns<any> = [
           shortText = '开放'
           type = 'success'
         }
-      } else {
+      } else if (status.includes('暂停') || status.includes('封闭')) {
         shortText = '暂停'
-        type = 'warning'
+        type = 'default'
       }
       return h(NTag, { type, size: 'small', round: true, class: 'status-pill' }, { default: () => shortText })
     }

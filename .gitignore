@@ -119,3 +119,6 @@ ArbDashboard/frontend/src/views/Penetration.vue
 ArbDashboard/frontend/src/views/OilPenetration.vue
 ArbDashboard/frontend/src/views/HoldingAnalysis.vue
 ArbDashboard/frontend/src/components/shared/RtHoldingTable.vue
+
+# --- [2026-12-20] 本地运行数据库目录（实盘库 + 备份 + 本机引导脚本，均不入公开仓）---
+database/

@@ -39,6 +39,12 @@ class WoodyWebCrawler:
         self.last_crawl_date = None
         # 登录会话对象
         self.session = None
+        # [2026-12-19 修复] holdingscn.php 页面已改版，不再提供"旧比例(%)"权重列。
+        #   该通道自改版后对所有基金都取不到权重（而估值因子来自 C 页、不受影响）。
+        #   缓存"页面无比例列"这一事实：首次检测到提示一次，后续基金直接跳过，
+        #   避免每天刷 80+ 条 [ERROR] 噪音并减少无效请求。
+        self._holdings_no_ratio = False
+        self._holdings_no_ratio_warned = False
     
     def login(self, username, password):
         """登录Woody网站，建立会话连接"""
@@ -458,7 +464,17 @@ class WoodyWebCrawler:
             return None
     
     def get_woody_holdings_data(self, symbol):
-        """从Woody网页爬取基金持仓数据"""
+        """从Woody网页爬取基金持仓数据
+
+        [2026-12-19 修复] holdingscn.php 已改版、不再提供"旧比例(%)"权重列。
+        一旦确认页面结构变更（无该列），本实例内后续调用直接跳过（返回 None），
+        不再逐只请求、不再刷 [ERROR]。估值因子来自 C 页（position/nav/calibration），
+        权重缺失仅使 symbol_hedge.ratio 保持 C 页原值，不影响估值主链路。
+        """
+        # 页面结构已确认变更 → 本实例内直接跳过，避免 80+ 次无效请求/ERROR
+        if getattr(self, '_holdings_no_ratio', False):
+            return None
+
         print(f"\n=== woody网页爬取基金 {symbol} 的持仓数据 ===")
         
         # 构建URL（B页查询参数需大写 SZ/SH 前缀，对齐已验证可跑程序）
@@ -489,6 +505,17 @@ class WoodyWebCrawler:
                     return None
 
                 print(f"  ℹ️  找到 {len(tables)} 个表格")
+
+                # [2026-12-19 修复] 页面改版检测：若所有表格都不含"旧比例(%)"列，
+                #   说明 Woody 已不再通过该页提供权重。标记本实例跳过后续调用，
+                #   只提示一次（stderr），避免每只基金刷一条 [ERROR]。
+                if not any('旧比例(%)' in [str(c) for c in t.columns] for t in tables):
+                    if not getattr(self, '_holdings_no_ratio_warned', False):
+                        self._holdings_no_ratio_warned = True
+                        self._holdings_no_ratio = True
+                        print("  [INFO] holdingscn.php 已改版（页面无'旧比例(%)'权重列），"
+                              "跳过全量持仓权重刷新；估值因子来自 C 页，不受影响。")
+                    return None
                 
                 # 查找包含持仓数据的表格
                 for i, table in enumerate(tables):
@@ -548,7 +575,9 @@ class WoodyWebCrawler:
                                 print(f"  ℹ️  ETF数据: {holdings}")
                             return holdings
                 
-                print(f"  [ERROR] 无法找到{symbol}持仓数据")
+                # [2026-12-19] 页面有表格但无匹配的持仓表：多为基金本身无持仓明细，
+                #   属正常情况（估值因子来自 C 页），降级为 INFO 避免刷 ERROR。
+                print(f"  [INFO] {symbol} 无持仓权重明细（估值因子来自 C 页，不受影响）")
                 return None
             else:
                 print(f"  [ERROR] 请求失败，状态码: {response.status_code}")
