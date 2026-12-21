@@ -158,16 +158,34 @@ def assemble_dynamic_components(
     for p in portfolio:
         full_sym = p.get('symbol', '')
         base_sym = resolve_base_symbol(full_sym)
-        b_price = base_data.get(full_sym) or base_data.get(base_sym) or 0
+        # [2026-12-21 修复] usa_etf_daily_prices 的 netvalue 列在大量交易日为 NULL
+        #   （本机库 32294 行 price 有值、仅 448 行 netvalue 有值）。无 basket 的基金
+        #   (513500/159941/161125 …) _price_col='netvalue' ⇒ base_row['SPY']=NaN。
+        #   NaN 是 truthy，原写法 `base_data.get(full_sym) or base_data.get(base_sym)` 不会
+        #   回退到 _mkt(真实 price)，NaN 一路流进 basket_valuation 的 `bp > 0` 判定为 False
+        #   ⇒ w_change=0 ⇒ rt_val 恒 None（「实时估值=无」的主要根因之一）。
+        #   这里统一用 _clean_float 清 NaN/None，再按 full → base → _mkt(full) → _mkt(base) 取。
+        b_price = _clean_float(base_data.get(full_sym))
+        if b_price is None or b_price <= 0:
+            b_price = _clean_float(base_data.get(base_sym))
+        if b_price is None or b_price <= 0:
+            b_price = _clean_float(base_data.get(full_sym + '_mkt'))
+        if b_price is None or b_price <= 0:
+            b_price = _clean_float(base_data.get(base_sym + '_mkt'))
+        b_price = b_price or 0
         # [修复 2026-08-27] 实时价查键同时尝试 base_sym(XOP) 与 full_sym(^XOP)。
         # 采样器(sampler_service)按 full_sym(^XOP) 存键，主面板按 base_sym(XOP) 存键；
         # 仅查 base_sym 会查不到 → 退化成冻结基准价 → rt_val 整天恒定(直线)。两键都试即兼容两种口径。
-        c_price = current_prices.get(base_sym) or current_prices.get(full_sym) or 0
+        # [修复] c_price / base_data['*_mkt'] 同样可能为 NaN（见上 b_price 注释），
+        #   统一 _clean_float 清洗，否则 `if c_price and c_price > 0` 对 NaN 静默 False。
+        c_price = _clean_float(current_prices.get(base_sym)) or _clean_float(current_prices.get(full_sym)) or 0
         if not c_price or c_price <= 0:
             # [AI-2026-08-04] 实时缺失退化时取市场价(price)，不用 b_price（可能取了 netvalue）。
             # b_price 按 basket_count 分流（矩阵用 price、魔法展示用 netvalue）是计算层设计，
             # 但 current_price 是"当前市场价"语义，退化时应统一取 price 列，不能因 basket_count 不同而异。
-            c_price = base_data.get(full_sym + '_mkt') or base_data.get(base_sym + '_mkt') or b_price
+            c_price = (_clean_float(base_data.get(full_sym + '_mkt'))
+                       or _clean_float(base_data.get(base_sym + '_mkt'))
+                       or b_price or 0)
         if c_price and c_price > 0:
             components.append({
                 'symbol': full_sym,

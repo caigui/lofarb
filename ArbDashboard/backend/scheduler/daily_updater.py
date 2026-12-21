@@ -3434,7 +3434,8 @@ class DailyUpdater(BaseApp):
         conn.close()
         self.logger.info(f"✅ [{fund_code}] 期货官方估值({symbol}) 更新 {count} 条 static_val")
 
-    def run(self, nav_only=False, refresh_morning=False, static_valuation=False, daily_close=False):
+    def run(self, nav_only=False, refresh_morning=False, static_valuation=False, daily_close=False,
+            purchase_status=False):
         today_str = datetime.now().strftime('%Y-%m-%d')
         now = datetime.now()
 
@@ -3444,6 +3445,20 @@ class DailyUpdater(BaseApp):
             self.step11_simple_static_valuation()
             self.step12_futures_static_valuation()
             self.logger.info("🎉 [静态估值模式] 静态估值计算完成！")
+            return
+
+        # [2026-12-21] 独立申赎模式：只跑 step4.5（申赎状态同步），不受交易日门控限制
+        #   （申赎状态是基金公司公告，周末/节假日也会变；且 step4.5 全失败也只是告警）。
+        #   为什么需要单独入口：主流水线里 step1（Woody）一旦熔断就会把 step4.5 一起带走，
+        #   服务器实测就是这样导致看板「申购/赎回」整列为空。有了独立入口运维可随时补跑，
+        #   不必等整条流水线跑完（几分钟）。
+        if purchase_status:
+            self.logger.info("🚀 [申赎模式] 仅同步基金申赎状态 (step4.5)...")
+            try:
+                self.step4_5_sync_fund_purchase_status()
+            except Exception as e:
+                self.logger.error(f"❌ [申赎模式] 执行失败: {e}")
+            self.logger.info("🎉 [申赎模式] 执行结束！")
             return
 
         # ── 统一「非交易日停跑」门控（[AI-2026-10-11 东哥拍板]）──────────────────────
@@ -3536,7 +3551,6 @@ class DailyUpdater(BaseApp):
 
         # 默认：完整流水线
         # [AI-2026-10-11 东哥拍板] 非交易日已在**函数入口统一拦掉**（见上「统一门控」）。
-        #   下面这段"周末轻量块"仅在回退开关 ARB_WEEKEND_PIPELINE=1 放行时才可达：
         #   净值+收盘价+Woody补采+美股补采+静态估值（原为「防外出多日漏采」而设）。
         if now.weekday() in (5, 6):
             self.logger.info("📅 [周末·回退开关已开] 执行轻量块：净值+收盘价+Woody补采+静态估值+美股补采...")
@@ -3560,7 +3574,17 @@ class DailyUpdater(BaseApp):
 
     def _run_pipeline(self):
         self.logger.info("🚀 开始执行每日数据大一统更新流水线...")
-        self.step1_and_2_fetch_woody_api()
+        # [2026-12-21] step1（Woody 因子）失败不再让整条流水线熔断：
+        #   服务器实测（daily_updater_20261221.log 11:03-11:11）Woody API 未授权 IP +
+        #   无账号密码 + 爬虫返回空 → step1 抛 RuntimeError → 后面的 step4.5（申赎状态）、
+        #   step4（净值）、step10/11（静态估值）全都不会执行。申赎状态与 Woody 因子
+        #   完全无关，却被一起阻断 → 看板「申购/赎回」整列为空。
+        #   改为：step1 失败只告警并打标记（wooddy_failed_today），继续跑后续步骤；
+        #   step1 自身的防刷标记由原逻辑控制，不会因为失败反复重试打爆 Woody。
+        try:
+            self.step1_and_2_fetch_woody_api()
+        except Exception as e:
+            self.logger.error(f"⚠️ [步骤一] Woody 因子获取失败，但不再中止流水线（申赎/净值/静态估值照常执行）: {e}")
         self.step2_5_sync_yaml_with_latest_factors()
         self.step3_fetch_exchange_rate()
         # [AI-2026-06-28] 价格+净值分开，nav-only 只拉净值
@@ -3749,6 +3773,7 @@ if __name__ == "__main__":
     parser.add_argument("--refresh-morning", action="store_true", help="清除上午标记后重新抓取 Woody/汇率/VPS")
     parser.add_argument("--static-valuation", action="store_true", help="仅计算静态估值 (step10 + step11)")
     parser.add_argument("--daily-close", action="store_true", help="收盘后专用: 写当日收盘价+净值+静态估值(公共API)")
+    parser.add_argument("--purchase-status", action="store_true", help="仅同步基金申购/赎回状态 (step4.5)，不受交易日门控")
     args = parser.parse_args()
 
     # [AI-2026-11-29] 开机补发：优先补发上次运行遗留的本地待发告警（通道此刻若恢复即送出）。
@@ -3804,7 +3829,7 @@ if __name__ == "__main__":
         _n_pruned = prune_daily_logs()
         if _n_pruned:
             print(f"[LOG-PRUNE] 已清理 {_n_pruned} 个历史 daily_updater 日志（保留最近 {DAILY_LOG_RETAIN} 个）")
-        DailyUpdater().run(nav_only=args.nav_only, refresh_morning=args.refresh_morning, static_valuation=args.static_valuation, daily_close=args.daily_close)
+        DailyUpdater().run(nav_only=args.nav_only, refresh_morning=args.refresh_morning, static_valuation=args.static_valuation, daily_close=args.daily_close, purchase_status=args.purchase_status)
     finally:
         if locked:
             try:

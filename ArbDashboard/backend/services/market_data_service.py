@@ -191,12 +191,59 @@ class MarketDataService:
                 syms += [r[0] for r in _bw if r[0]]
             finally:
                 _con.close()
-            return sorted(set(syms))
+            return self._rank_futu_symbols(syms)
         except Exception as e:
             # [AI-2026-09-22] 由 warning 升为 error + 堆栈：本方法的静默失效（连接取不到 / SQL 列名错）
             # 曾让订阅白名单长期为空且无人察觉，必须让它在日志里显形。
             logger.error(f"[富途] 收集订阅标的失败（本次不注入白名单，保持旧行为）: {e}", exc_info=True)
             return []
+
+    def _rank_futu_symbols(self, syms) -> List[str]:
+        """[2026-12-21] 富途白名单优先级排序（100 额度硬上限下把名额花在刀刃上）。
+
+        背景：服务器实测白名单 275 个标的 → FutuReader 原按字母序截断成 100 个港股，
+        美股（AAPL/MSFT/GLD/SPY/QQQ/USO/XOP…）全部被丢；且覆盖全篮子需 728 个 offshore
+        符号，远超 100 额度，必须挑【对实时估值影响最大】的标的。
+
+        优先级（同层按字母序，保证确定性）：
+          P1  IB 核心池（12 只）—— ARB_DASHBOARD_MODE=0 且未装 ibapi 时 IB 恒不可用，
+              这些是黄金原油/QDII欧美主力基金的唯一价源；
+          P2  基金覆盖数降序 —— 一个标的被越多基金篮子引用，订上它收益越大
+              （GLD 343.8 / USO 177.3 / ^USO-EU 123.2 / 00700 109.7 …）；
+          P3  总权重降序；
+          P4  剩余（含无权重记录的）按字母序。
+        """
+        try:
+            _rank = {}
+            _con = self.db._get_conn()
+            try:
+                from arbcore.config.source_routing import IB_CORE_ARBITRAGE_SYMBOLS
+                _core = set(IB_CORE_ARBITRAGE_SYMBOLS)
+                _rows = _con.execute(
+                    "SELECT b.underlying_symbol, COUNT(DISTINCT b.fund_code) AS n, SUM(COALESCE(b.weight,0)) AS w "
+                    "FROM fund_basket_weights b "
+                    "WHERE b.date = (SELECT MAX(date) FROM fund_basket_weights WHERE fund_code = b.fund_code) "
+                    "GROUP BY b.underlying_symbol"
+                ).fetchall()
+                _cnt = {str(r[0]): (int(r[1] or 0), float(r[2] or 0)) for r in _rows if r[0]}
+            finally:
+                _con.close()
+
+            def _key(raw):
+                s = str(raw)
+                base = s.lstrip('^')
+                for suf in ('-EU', '-JP', '-HK'):
+                    if base.endswith(suf):
+                        base = base[:-len(suf)]
+                        break
+                is_core = 0 if (s in _core or base in _core) else 1
+                n, w = _cnt.get(s, (0, 0.0))
+                return (is_core, -n, -w, s.upper())
+
+            return sorted(dict.fromkeys(syms), key=_key)
+        except Exception as e:
+            logger.warning(f"[富途] 白名单优先级排序失败，回退字母序: {e}")
+            return sorted(set(syms))
 
     def _seed_futu_prices(self):
         """连上 OpenD 后主动播种订阅+取盘口（本地模式也跑，不再依赖双源轮询/云端模式分支）"""
@@ -348,7 +395,13 @@ class MarketDataService:
     # 另每日 06:00-07:00 北京（ET 17:00-18:00）为结算维护。冬令时换算，夏令时整体早 1 小时。
     _FUTURES_23H = frozenset({'MGC', 'MCL', 'MES', 'MNQ', 'GC', 'CL', 'SI', 'HG', 'ES', 'NQ', 'NK'})
     # 新浪合成指数符号 → 交易所（symbol_to_exchange 不认下划线形式，会误判成"无法识别"）
-    _ZNB_EX = {'znb_dax': 'XSWX', 'znb_cac': 'XSWX', 'znb_nky': 'JPX', 'znb_topix': 'JPX'}
+    # [2026-12-21] 与 fund_service._ZNB_EX 全量对齐（原只有 4 项，缺 tpx/sx5e/ftse/hsi/spx/ndx/dji
+    #   → 这些篮子成分被判「无法识别交易所」→ 静默按非交易日处理 → 成分全被跳过 → 篮子为空）。
+    _ZNB_EX = {
+        'znb_dax': 'XSWX', 'znb_cac': 'XSWX', 'znb_sx5e': 'XSWX', 'znb_ftse': 'XSWX',
+        'znb_topix': 'JPX', 'znb_nky': 'JPX', 'znb_tpx': 'JPX',
+        'znb_hsi': 'XHKG', 'znb_spx': 'NYSE', 'znb_ndx': 'NASDAQ', 'znb_dji': 'NYSE',
+    }
 
     @staticmethod
     def _norm_symbol(symbol: str) -> str:
@@ -519,11 +572,12 @@ class MarketDataService:
                 logger.debug(f"⚠️ IB Reader未初始化，美股ETF{symbol}尝试回退至富途")
             
             # 2. 富途备用源（全时段可用）
-            if self.futu_reader:
-                if self._circuit_is_tripped('富途') or getattr(self.futu_reader, 'disabled', False):
-                    # [AI-2026-07-15] 熔断或禁用状态直接跳过，避免调 get_prices 返回"禁用"产生刷屏 WARNING
-                    logger.debug(f"🔴 富途已熔断/禁用，跳过兜底 {symbol}")
-                    return None
+            # [2026-12-21] 富途熔断/禁用/未连接/取不到价时，不再提前 return None ——
+            #   统一落到第 3 步的 HTTP 兜底（新浪 gb_ 夜盘价 / 腾讯 us* 盘口，不占任何券商额度）。
+            #   服务器实测富途 disabled=True 是常态（需人工点连接），原写法在此 return None
+            #   ⇒ IB 核心池 12 只 + 111 只未声明美股永远无价。
+            if self.futu_reader and not (
+                    self._circuit_is_tripped('富途') or getattr(self.futu_reader, 'disabled', False)):
                 try:
                     success, msg, prices = self.futu_reader.get_prices([symbol])
                     if success and symbol in prices:
@@ -569,9 +623,20 @@ class MarketDataService:
                 except Exception as e:
                     if not getattr(self.futu_reader, 'disabled', False):
                         self._circuit_record_failure('富途')
-                    logger.error(f"⚠️ 富途备用源获取{symbol}异常: {e}")
+                    now = time.time()
+                    last_err = self._futu_warn_cooldown.get(f'futu_err_{symbol}', 0)
+                    if now - last_err > 300:
+                        logger.error(f"⚠️ 富途备用源获取{symbol}异常: {e}")
+                        self._futu_warn_cooldown[f'futu_err_{symbol}'] = now
+            elif self.futu_reader:
+                logger.debug(f"🔴 富途已熔断/禁用，跳过兜底 {symbol}")
             
             # 3. 都拿不到数据：区分原因返回
+            # [2026-12-21] 先试 HTTP 兜底（新浪/腾讯，不占 IB/富途额度）。IB 未装 ibapi、
+            #   富途 100 额度截断时，这是 12 只 IB 核心池 + 111 只未声明美股的唯一价源。
+            _http_q = self._http_us_hk_fallback(symbol)
+            if _http_q:
+                return _http_q
             if is_ib_night:
                 return None  # 夜盘：IB+富途都失败，正常返回None
             if self.ib_reader and self.ib_reader.connected:
@@ -590,7 +655,9 @@ class MarketDataService:
             # [AI-2026-07-15] 增加 disabled 检查，避免禁用状态下调 get_prices 产生刷屏 WARNING
             if self._circuit_is_tripped('富途') or getattr(self.futu_reader, 'disabled', False):
                 logger.debug(f"🔴 富途已熔断/禁用，跳过 {symbol}")
-                return None
+                # [2026-12-21] 富途不可用不代表无价：走 HTTP 兜底（服务器实测富途 100 额度
+                #   只够覆盖 100/716 个 offshore 标的，其余全靠这里）
+                return self._http_us_hk_fallback(symbol)
             # 直接走富途通道
             if self.futu_reader:
                 try:
@@ -640,7 +707,8 @@ class MarketDataService:
                     if now - last_err > 300:
                         logger.error(f"⚠️ 富途获取{symbol}异常: {e}")
                         self._futu_warn_cooldown[f'futu_err_{symbol}'] = now
-            return None # [FIX] 无论如何，美股不能继续往下走A股引擎
+            # [2026-12-21] 富途拿不到（额度外 / 未连接 / 盘后无推送）→ HTTP 兜底
+            return self._http_us_hk_fallback(symbol)
         
         elif source == 'SINA':
             # 国际期货（CME 微合约 MGC/MCL/MES/MNQ 等）从新浪 hf_ API 直取
@@ -655,7 +723,95 @@ class MarketDataService:
         # A股/港股从RealtimeMarketManager获取
         if symbol not in self.realtime_manager.symbols:
             self.realtime_manager.subscribe([symbol])
-        return self.realtime_manager.get_quote(symbol)
+        _q = self.realtime_manager.get_quote(symbol)
+        if _q and (_q.get('price') or 0) > 0:
+            return _q
+        # [2026-12-21] A 股 6 位代码「按需同步补拉」：
+        #   RealtimeMarketManager 是【轮询模式】—— subscribe 只是把代码塞进 fetcher.symbols，
+        #   要等下一轮轮询（腾讯 3s / 新浪 30s）才会写进 fetcher.quotes 缓存；而 main.py 里
+        #   realtime_manager.start() 还要等 10s 才执行。⇒ 看板首屏/明细页在这个窗口内调
+        #   get_quote 恒 None。实测 513220/513360/501225 篮子里的 A 股成分
+        #   (512760/159560/159995/600880/002607/300059) 全部 None ⇒ 判「篮子组件缺活价」
+        #   ⇒ 整只基金 rt_val 恒 None。
+        #   这里 miss 时直接调腾讯 fetcher 的单批抓取（实测 4 个标的 0.1s，且不进新浪 3s
+        #   全局节流锁），抓完立刻再查缓存即可命中。
+        if re.fullmatch(r'(?:SH|SZ)?\d{6}', symbol or '', re.I):
+            _q2 = self._ondemand_cn_quote(symbol)
+            if _q2 and (_q2.get('price') or 0) > 0:
+                return _q2
+        # [2026-12-21] 期货/国内代码与美股 ticker 撞名：lof_config.yaml 的 symbol_sources 里
+        #   MA(甲醇)/PG(LPG)/V(PVC)/A(豆一)… 被声明为 TDX（国内期货/股票），但 QDII 篮子里
+        #   同样的 'MA'/'PG'/'V' 指的是 Mastercard/P&G/Visa。TDX/国内行情拿不到价时
+        #   （返回 None 或 price<=0）→ 试一次美股 HTTP 兜底。实测 513850 篮子里 MA/PG/V
+        #   三个成分因此缺活价 → 整只基金 rt_val 恒 None（47/50 判缺）。
+        # ⚠️ 只对「纯字母 1~5 位」回退：A 股 6 位数字(002607/300059)与港股 5 位数字
+        #    绝不能进这条路 —— 它们走国内行情源，进 HTTP 兜底会白等新浪 3s 全局锁，
+        #    实测把 513360 从 3s 拖到 20.9s。
+        if re.fullmatch(r'[A-Za-z]{1,5}', symbol or ''):
+            return self._http_us_hk_fallback(symbol) or _q
+        return _q
+
+    def _ondemand_cn_quote(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """[2026-12-21] A 股/场内 ETF 按需同步补拉（轮询缓存 miss 时用）。
+
+        RealtimeMarketManager 是轮询模式：subscribe 只把代码加入 fetcher.symbols，
+        要等下一轮轮询才写缓存；且 main.py 里 start() 延迟 10s。首屏/明细页在这个
+        窗口内 get_quote 恒 None。这里直接调腾讯 fetcher 的批量抓取（单次 ~0.1s，
+        不进新浪 3s 全局节流锁），抓完立刻回读缓存。
+
+        只处理 6 位数字（可带 SH/SZ 前缀）—— 港股 5 位、美股字母不进这里。
+        """
+        try:
+            clean = re.sub(r'^(SH|SZ)', '', symbol or '', flags=re.I)
+            if not re.fullmatch(r'\d{6}', clean):
+                return None
+            tf = None
+            for _n, _f in (self.realtime_manager.active_fetchers or {}).items():
+                if _n == 'tencent':
+                    tf = _f
+                    break
+            if tf is None:
+                # realtime_manager 尚未 start()（main.py 延迟 10s 启动）→ 用临时腾讯 fetcher 直取
+                tf = getattr(self, '_od_tx_fetcher', None)
+                if tf is None:
+                    from arbcore.fetchers.realtime.tencent import TencentRealtimeFetcher
+                    tf = TencentRealtimeFetcher()
+                    self._od_tx_fetcher = tf
+            # 未订阅的代码也要能被 _fetch_batch 直取（它不校验 self.symbols）
+            tf._fetch_batch([clean])
+            q = tf.get_quote(clean)
+            return q if (q and (q.get('price') or 0) > 0) else None
+        except Exception as e:
+            logger.debug(f"[MDS] {symbol} A股按需补拉异常: {e}")
+            return None
+
+    def _http_us_hk_fallback(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """[2026-12-21] 美股/港股 HTTP 兜底（新浪优先、腾讯兜底，不占券商额度）。
+
+        仅在 IB / 富途 都拿不到价时调用。港股走新浪 rt_hk（有真实买一/卖一），
+        美股走新浪 gb_（夜盘取 [21] 盘前价）或腾讯 us*（有真实买一/卖一）。
+
+        返回与 get_realtime_quote 同构；bid/ask 缺失时为 None（上游回退 price）。
+        绝不吞异常：单标的失败按无数据处理，不影响调用方其它标的。
+        """
+        try:
+            from arbcore.utils.us_hk_quotes import get_one
+            q = get_one(symbol)
+            if not q or not q.get('price'):
+                return None
+            self._circuit_record_success('HTTP美股港股')
+            return {
+                'symbol': symbol,
+                'price': q['price'],
+                'bid': q.get('bid'),
+                'ask': q.get('ask'),
+                'bid_size': q.get('bid_size', 0),
+                'ask_size': q.get('ask_size', 0),
+                'source': q.get('source') or 'HTTP',
+            }
+        except Exception as e:
+            logger.debug(f"[MDS] {symbol} HTTP 兜底异常: {e}")
+            return None
 
     # [AI-2026-08-03] 双源盘口对比（仅展示用，不改任何计算路径）。
     # 实时估值计算仍只用 IB（见 get_realtime_quote 的 IB 优先逻辑），本方法把 IB 与富途

@@ -330,7 +330,16 @@ _ZNB_EX = {
     'znb_dax': 'XSWX', 'znb_cac': 'XSWX', 'znb_sx5e': 'XSWX', 'znb_ftse': 'XSWX',
     'znb_topix': 'JPX', 'znb_nky': 'JPX', 'znb_hsi': 'XHKG',
     'znb_spx': 'NYSE', 'znb_ndx': 'NASDAQ', 'znb_dji': 'NYSE',
+    # [2026-12-21] 补 woody 旧符号 znb_tpx（东证一部，YAML 513800 valuation_portfolio 里写的就是它）：
+    #   缺这一项时 symbol_to_exchange('znb_TPX') 返回 None → _rt_blank_reason 归到「标的未分类」，
+    #   周末/日本假日会被误报成 no_quote 而不是「日股休市」。
+    'znb_tpx': 'JPX',
 }
+# [2026-12-21] 指数代码 → 交易所的显式纠偏（symbol_to_exchange 的 6 位数字一律判 A_SHARE）。
+#   000869 是「HK银行指数」（中信标普香港银行指数，新浪 s_sh000869 / 腾讯 sh000869 都有实时值），
+#   属港股指数但在 A 股代码段，被误判 A_SHARE ⇒ 15:00 后即按「A股已收盘」直走 DB 旧数据
+#   ⇒ 501025 恒 no_quote。放这里覆盖，只影响指数判定，不动 A 股个股。
+_INDEX_EX_OVERRIDE = {'000869': 'XHKG'}
 
 
 def _rt_blank_reason(symbols, has_rt_val: bool, futu_off: bool = False):
@@ -656,6 +665,14 @@ def _ensure_daily_snapshot(conn):
     """中间价+在岸价只加载一次（启动时），当天不变"""
     if _daily_snapshot['loaded']:
         return
+    # [2026-12-21] 三笔在岸价（USD/JPY/EUR）原先各自 get_sina_quotes 单标的调用 →
+    #   各自吃一次新浪 3s 全局节流锁 = 首屏白等 9s（实测首只基金 took=9.2s 即此）。
+    #   改为先合并成一次批量请求写入 sina_cache，随后三处单标的调用直接命中缓存。
+    try:
+        from arbcore.utils.sina_cache import get_sina_quotes as _gsq_batch
+        _gsq_batch(['fx_susdcny', 'fx_sjpycny', 'fx_seurcny'])
+    except Exception as _e_fxb:
+        logger.debug(f"[SNAPSHOT] 在岸价批量预热失败: {_e_fxb}")
     try:
         fx_df = pd.read_sql(
             "SELECT usd_cny_mid FROM exchange_rate ORDER BY date DESC LIMIT 1", conn
@@ -1329,7 +1346,7 @@ def prefetch_index_changes(symbols: List[str], conn=None) -> Dict[str, Dict[str,
     for sym in symbols:
         if not sym or sym == '-':
             continue
-        ex = symbol_to_exchange(sym)
+        ex = _INDEX_EX_OVERRIDE.get(str(sym).strip()) or symbol_to_exchange(sym)
         if ex is None:
             continue  # 无法识别的跳过
         exchange_syms.setdefault(ex, []).append(sym)
@@ -1367,13 +1384,26 @@ def prefetch_index_changes(symbols: List[str], conn=None) -> Dict[str, Dict[str,
             closed = True
 
         if closed:
+            _stale_syms = []
             if conn:
                 try:
                     part = _build_index_daily_backup(syms, conn, now)
                     if part:
                         db_results.update(part)
+                        # [2026-12-21] 港股 16:00 后走 DB 备用源，但 index_history 由 18:00 的
+                        #   daily_updater 才落库 ⇒ 16:00~18:00 这段 HSI/HSTECH/HSCEI 只拿得到
+                        #   上一交易日(如 12-18)的收盘价。下游 3.2「简化指数估值」的今日守卫
+                        #   (date != today → 不参与) 会把 QDII亚洲 29 只基金全部判成 rt_val 空。
+                        #   此时新浪 rt_hk{code} 仍有当日实时价 → 对「日期不是今天」的符号回退
+                        #   实时抓一次，拿到就能正常算（只对 XHKG，不影响 A股/美股口径）。
+                        if ex == 'XHKG':
+                            _today_str = now.strftime('%Y-%m-%d')
+                            _stale_syms = [s for s in syms
+                                           if str((part.get(s) or {}).get('date') or '')[:10] != _today_str]
                 except Exception as e:
                     logger.warning(f"[INDEX-DB] {ex} 收盘备用源读取失败: {e}")
+            if _stale_syms:
+                api_syms.extend(_stale_syms)
         else:
             api_syms.extend(syms)
     _t_db_end = time.perf_counter()  # [埋点A] Step1 DB备用源结束
@@ -1874,10 +1904,22 @@ class FundService:
                                     sym_base = sym_base[:-len(suffix)]
                                     break
                             required_bases.add(sym_base)
+                        # [2026-12-21] 详情页此前无任何批量预热：50 个成分逐个 get_realtime_quote →
+                        #   每个各吃一次新浪 3s 全局节流锁，实测 513850 明细耗时 148.8s（50×3s）。
+                        #   这里先按「美股优先（夜盘）+ 港股」做一次 HTTP 批量预热，全部命中内存缓存。
+                        try:
+                            from arbcore.utils import us_hk_quotes as _uh_d
+                            _uh_d.prefetch(sorted(required_bases))
+                        except Exception as _e_uhd:
+                            logger.debug(f"[{code}] 详情页 US/HK 批量预热失败: {_e_uhd}")
                         for sym_base in required_bases:
                             try:
                                 q = self.market_data_service.get_realtime_quote(sym_base)
-                                if q and (q.get('bid', 0) > 0 or q.get('price', 0) > 0):
+                                # [AI-2026-12-21] HTTP 兜底源（新浪/腾讯美股）bid 可能为 None，
+                                # 不能裸写 q.get('bid', 0) > 0（None > 0 → TypeError），
+                                # 也不能裸写 q.get('price', 0)（key 存在值为 None 时同理）。
+                                if q and (((_scalar_level(q.get('bid')) or 0) > 0)
+                                          or ((q.get('price') or 0) > 0)):
                                     current_quotes[sym_base] = q
                             except Exception as e:
                                 logger.debug(f"[{code}] 取 {sym_base} 行情失败: {e}")
@@ -2251,7 +2293,42 @@ class FundService:
                 for _s in _comps:
                     if _s and _s not in _prefetch_symbols:
                         _prefetch_symbols.append(_s)
+            # [2026-12-21] 补齐 YAML 篮子符号：只有 32 只基金在 fund_basket_weights 有行，
+            #   其余基金（161128→VGT、513290→IBB、513400→DIA、162415→XLY、160140→VNQ、
+            #   160416→IXC、162719→IEO、159502/161127→XBI、501225→PSI/SMH/SOXX…）的
+            #   篮子只存在于 lof_config.yaml 的 valuation_portfolio。这些符号不在预取清单里，
+            #   估值循环里逐个落进「漏网补刷」→ 每只各吃一次新浪 3s 全局锁（实测 55 只首屏
+            #   55s，其中 40s 全耗在这）。预先把它们并入预取，一次批量 HTTP 全取回。
+            for _code_k, _vp in (_YAML_VALUATION_PORTFOLIO or {}).items():
+                if category and _code_k not in codes:
+                    continue
+                for _item in (_vp or []):
+                    if isinstance(_item, dict):
+                        _s = _item.get('symbol') or _item.get('underlying_symbol')
+                        if _s and _s not in _prefetch_symbols:
+                            _prefetch_symbols.append(_s)
             if self.market_data_service:
+                # [2026-12-21] 美股/港股先做一次【批量 HTTP 预热】（新浪 gb_/rt_hk 单片 + 腾讯
+                #   us*/hk* 兜底，不占 IB/富途额度）。不预热的话下面 8 线程线程池会对每个
+                #   offshore 符号各发一次单标的 HTTP（716 个符号 → 716 次请求），实测首屏
+                #   从 25s 拖到分钟级。预热后 get_one 全部命中内存缓存。
+                #   预热顺序 = 权重优先级顺序（新浪单片 URL 预算有限，只装得下约 180 个港股，
+                #   必须按「被多少基金引用 / 权重多大」装满，其余交给腾讯兜底）。
+                try:
+                    from arbcore.utils import us_hk_quotes as _uh
+                    _prio = []
+                    try:
+                        _prio = self.market_data_service._get_futu_symbols()
+                    except Exception:
+                        _prio = []
+                    if _prio:
+                        _pset = set(_prio)
+                        _need = set(_prefetch_symbols)
+                        _prefetch_symbols = ([s for s in _prio if s in _need]
+                                             + [s for s in _prefetch_symbols if s not in _pset])
+                    _uh.prefetch(_prefetch_symbols)
+                except Exception as _e_uh:
+                    logger.debug(f"[prefetch] US/HK 批量预热失败: {_e_uh}")
                 from concurrent.futures import ThreadPoolExecutor, as_completed
                 with ThreadPoolExecutor(max_workers=8) as executor:
                     fut_map = {executor.submit(self.market_data_service.get_realtime_quote, c): c for c in _prefetch_symbols}
@@ -2583,18 +2660,10 @@ class FundService:
                             settlement_price = _sse_reader.ag0_settlement
                             vwap = _sse_reader.ag0_vwap
                         
-                        # [优先级2] 若SSE还没数据（刚启动），尝试从程序1(5000端口)获取
-                        if ag_future_price <= 0 or settlement_price <= 0:
-                            try:
-                                r = requests.get("http://127.0.0.1:5000/api/futures", timeout=1.0)
-                                if r.status_code == 200:
-                                    f_data = r.json()
-                                    ag0 = f_data.get('AG0', {})
-                                    ag_future_price = float(ag0.get('price', 0))
-                                    settlement_price = float(ag0.get('settlement', 0))
-                                    vwap = float(ag0.get('vwap', 0))
-                            except:
-                                pass
+                        # [2026-12-21] 删除「尝试从程序1(5000端口)获取」：5000 端口是已废弃的
+                        #   LOF02_fetch_trade_data.py，服务器与本机实测均无人监听 → 每只基金
+                        #   每次刷新都白等 1s 连接超时（161226 单只就拖 1s，首屏更慢）。
+                        #   直接进下面的新浪 nf_AG0 降级。
                         
                         # [优先级3] 降级：新浪 nf_AG0 接口补充
                         if ag_future_price <= 0 or settlement_price <= 0:
@@ -2810,19 +2879,7 @@ class FundService:
                             m_settlement   = _sse_reader.m0_settlement
                             m_vwap         = _sse_reader.m0_vwap
 
-                        # [优先级2] 若SSE还没数据（刚启动/无通道），尝试从程序1(5000端口)获取
-                        if m_future_price <= 0 or m_settlement <= 0:
-                            try:
-                                import requests
-                                r = requests.get("http://127.0.0.1:5000/api/futures", timeout=1.0)
-                                if r.status_code == 200:
-                                    f_data = r.json()
-                                    m0 = f_data.get('M0', {})
-                                    m_future_price = float(m0.get('price', 0))
-                                    m_settlement   = float(m0.get('settlement', 0))
-                                    m_vwap         = float(m0.get('vwap', 0))
-                            except:
-                                pass
+                        # [2026-12-21] 同上：删除已废弃 5000 端口死调用（白等 1s/次），直接进新浪 nf_M0。
 
                         # [优先级3] 降级：新浪 nf_M0 接口补充（稳健提取均价，避免 parts[9]/parts[28] 漂移为0）
                         if m_future_price <= 0 or m_settlement <= 0:
@@ -3429,12 +3486,15 @@ class FundService:
                     fund_dict['price_change'] = round(float(fund_dict['price_change']), 2)
                 
                 # 状态与费率
+                # [2026-12-21] `st.get(k, '未知')` 在 DB 值为 NULL 时返回 None（key 存在，
+                #   只是 value 是 None）→ 前端 `row.purchase_status || '未知'` 显"未知"，
+                #   但 JSON 里是 null 会被「是否已同步」的自检误判。改 `or` 保证恒为字符串。
                 pure_code = code.split('.')[0] if '.' in code else code
                 st = status_dict.get(pure_code) or status_dict.get(code) or {}
-                fund_dict['purchase_status'] = st.get('purchase_status', '未知')
-                fund_dict['redemption_status'] = st.get('redemption_status', '未知')
-                fund_dict['purchase_fee'] = st.get('purchase_fee', '-')
-                fund_dict['redemption_fee'] = st.get('redemption_fee', '-')
+                fund_dict['purchase_status'] = st.get('purchase_status') or '未知'
+                fund_dict['redemption_status'] = st.get('redemption_status') or '未知'
+                fund_dict['purchase_fee'] = st.get('purchase_fee') or '-'
+                fund_dict['redemption_fee'] = st.get('redemption_fee') or '-'
                 fund_dict['purchase_limit'] = st.get('purchase_limit', None)
                 
                 # 指数信息

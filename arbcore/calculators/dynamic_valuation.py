@@ -332,10 +332,24 @@ class DynamicValuationCalculator:
             fund_config['hedging_portfolio'] = db_basket
 
         # 提取实时价（优先 bid）用于估值核心计算
-        current_prices = {
-            sym: (q.get('bid') or q.get('price') or 0)
-            for sym, q in current_quotes.items()
-        }
+        # [2026-12-21] A 股/港股源的 bid/ask 是 5 档 list（[bid1,bid2,...]），
+        #   IB/FUTU 是标量。原写法 `q.get('bid') or q.get('price')` 直接把 list 塞进
+        #   current_prices → 下面 round(q.get('bid',0),4) 抛
+        #   `type list doesn't define __round__ method` ⇒ 明细页整个 detail 返回 None
+        #   （513220/513360 恒「无实时估值」的直接原因）。这里统一取档位第 0 档。
+        def _lv(v):
+            if isinstance(v, (list, tuple)):
+                return float(v[0]) if v else None
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
+        current_prices = {}
+        for sym, q in current_quotes.items():
+            _b = _lv(q.get('bid'))
+            _p = _lv(q.get('price'))
+            current_prices[sym] = _b if (_b and _b > 0) else _p
         assembled = assemble_dynamic_components(fund_config, base_data, current_prices)
         if not assembled['ok']:
             return None
@@ -361,13 +375,15 @@ class DynamicValuationCalculator:
                     base_sym = base_sym[:-len(suffix)]
                     break
             q = current_quotes.get(base_sym) or {}
+            _qb = _lv(q.get('bid'))
+            _qa = _lv(q.get('ask'))
             detailed_components.append({
                 'symbol': full_sym,
                 'weight': round(c.get('weight', 0), 6),
                 'base_price': round(c.get('base_price', 0), 4),
                 'current_price': round(c.get('current_price', 0), 4),
-                'bid': round(q.get('bid', 0), 4) if q.get('bid') else None,
-                'ask': round(q.get('ask', 0), 4) if q.get('ask') else None,
+                'bid': round(_qb, 4) if _qb else None,
+                'ask': round(_qa, 4) if _qa else None,
                 'bid_size': q.get('bid_size') if q.get('bid_size') else None,
                 'ask_size': q.get('ask_size') if q.get('ask_size') else None,
                 'source': q.get('source', '-'),

@@ -46,6 +46,15 @@ def get_symbol_source(symbol, use_ib=True):
     # 非6位数字的未知 symbol（znb_*/HSCHK25 等合成/指数符号）仍显式报错，保留防静默错配设计。
     if base.isdigit() and len(base) == 6:
         return 'TDX'
+    # [2026-12-21] 未声明的美股 / 港股代码默认路由 FUTU（market_data_service 在 FUTU 分支
+    #   末尾接 HTTP 兜底：新浪 gb_/rt_hk 优先、腾讯 us*/hk* 兜底，不占券商额度）。
+    #   实测最新日篮子 758 个去重成分中 653 个未在 YAML 声明（542 个 5 位港股 + 111 个美股
+    #   + BRK.B），此前全部抛 KeyError → fund_service 判 _basket_missing_etf → 18 只
+    #   QDII欧美/亚洲 实时估值恒为 None。带点 ticker（BRK.B）剥后缀后按美股处理。
+    if base.isdigit() and len(base) == 5:
+        return 'FUTU'          # 港股 5 位代码（新浪 rt_hk / 腾讯 hk 都支持）
+    if base.replace('.', '').isalpha() and 1 <= len(base) <= 7:
+        return 'FUTU'          # 美股 ticker（含 BRK.B；新浪 gb_ 不支持带点 → 腾讯兜底）
     raise KeyError(f"symbol '{s}' 未在 lof_config.yaml 的 symbol_sources 声明，无法路由。请先在 YAML 添加该 symbol 的数据源。")
 
 

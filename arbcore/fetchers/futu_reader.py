@@ -93,16 +93,22 @@ class FutuReader:
         空列表视为"不启用"（保持旧行为），避免上游 DB 查询失败时把订阅全禁掉。
         返回实际生效的标的数。
         """
-        codes = set()
+        # [2026-12-21] 修复：原 `sorted(codes)` 按字母序截断，'HK.' < 'US.' ⇒ 前 100 个名额
+        #   被港股全部占满（服务器实测 275 个白名单截成 100 个港股，US.AAPL/MSFT/GLD/SPY/QQQ/USO
+        #   等 163 个美股全被丢弃）→ 富途连上也拿不到任何美股报价。改为【尊重调用方给定顺序】：
+        #   MarketDataService._get_futu_symbols() 已按「IB 核心池 → 基金覆盖数降序」排好优先级。
+        codes = []
+        _seen = set()
         for s in (symbols or []):
             c = self.to_futu_code(s)
-            if c:
-                codes.add(c)
+            if c and c not in _seen:
+                _seen.add(c)
+                codes.append(c)
         if not codes:
             logger.warning("[富途] 白名单为空，不启用订阅白名单（保持旧行为，不做额度限制）")
             self.subscription_allowlist = None
             return 0
-        ordered = sorted(codes)
+        ordered = codes
         if len(ordered) > self.FUTU_MAX_SUBSCRIBABLE:
             over = ordered[self.FUTU_MAX_SUBSCRIBABLE:]
             ordered = ordered[:self.FUTU_MAX_SUBSCRIBABLE]
