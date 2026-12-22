@@ -17,6 +17,10 @@ export interface FundItem {
   static_premium: number
   rt_val: number | null
   rt_premium: number | null
+  // [2026-12-22 灰度] 本地估值核对两列（与 Woody 老链路并行）
+  local_val?: number | null
+  local_premium?: number | null
+  local_status?: string
   rt_frozen?: boolean
   rt_frozen_note?: string
   rt_frozen?: boolean

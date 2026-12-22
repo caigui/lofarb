@@ -2346,6 +2346,17 @@ class FundService:
             _prof['realtime_quotes'] = _t.perf_counter()  # [埋点A] 实时价线程池段结束
 
             result = []
+            # [2026-12-22 灰度] 本地估值链路：读独立表 local_basket_weights 的权重，只算首批覆盖基金。
+            # 只读、不写库、不发网络请求；与 Woody 老链路并行，供前端「本地估值/本地溢价」两列核对。
+            # 导入失败/表不存在时降级为空集，绝不影响主看板老逻辑。
+            _local_provider = None
+            _local_codes: Set[str] = set()
+            try:
+                from arbcore.fetchers.local_factor_provider import LocalFactorProvider
+                _local_provider = LocalFactorProvider()
+                _local_codes = set(_local_provider.covered_codes())
+            except Exception as _e_lp:
+                logger.warning(f"[本地估值] provider 载入失败，两列降级为 '-' : {_e_lp}")
             # [AI-2026-10-06] 非交易日检测（60s 缓存）：节假日/周末汇率中间价未公布，整体跳过实时估值
             trading_day = _is_trading_day(conn)
             # [AI-2026-10-08] 北京日期（供涨跌幅「昨收」判据）：显式固定 +08:00，
@@ -2380,7 +2391,10 @@ class FundService:
                     metrics_df = pd.DataFrame()
 
                 metrics = {'price': 0, 'nav': 0, 'static_val': 0, 'static_premium': 0,
-                           'rt_val': None, 'rt_premium': None, 'sub_category': _FUNDS_SUB_CATEGORY.get(code, ''),
+                           'rt_val': None, 'rt_premium': None,
+                           # [2026-12-22 灰度] 本地估值两列（与老 rt_val/rt_premium 并行，口径同源）
+                           'local_val': None, 'local_premium': None, 'local_status': '',
+                           'sub_category': _FUNDS_SUB_CATEGORY.get(code, ''),
                            'volume': 0, 'trade_volume': 0, 'shares': 0, 'shares_added': 0, 'turnover_rate': 0}
 
                 # [AI-2026-10-06] 篮子缺价标记必须在每只基金循环顶部初始化：
@@ -3462,6 +3476,40 @@ class FundService:
                 if _si_p and metrics.get('si_val') and metrics['si_val'] > 0:
                     metrics['si_premium'] = round((_si_p / metrics['si_val'] - 1) * 100, 3)
 
+                # ── [2026-12-22 灰度] 本地估值 / 本地溢价 ──────────────────────────
+                # 与老 rt_val/rt_premium 完全并行：同一 basket_valuation 公式、同一实时价
+                # 快照(quotes_dict)、同一汇率口径，唯一差别是篮子权重来自独立表
+                # local_basket_weights（本地 provider 维护），不读 fund_basket_weights。
+                # 任一输入缺失 → local_val=None → 前端显 '-'，绝不拿陈旧值顶替。
+                if _local_provider is not None and code in _local_codes:
+                    try:
+                        from arbcore.calculators.local_valuation import (
+                            compute_local_valuation, resolve_fx_now,
+                        )
+                        _ensure_daily_snapshot(conn)
+                        _lfx = resolve_fx_now(code, category, _daily_snapshot,
+                                              EUR_FUND_CODES, _FUNDS_WITH_SPOT_RATE)
+                        _lwr = _local_provider.get_components(conn, code)
+                        _lr = compute_local_valuation(
+                            conn, code,
+                            nav=metrics.get('nav'),
+                            nav_date=str(metrics.get('nav_date') or '')[:10],
+                            position=fund.get('pos_ratio'),
+                            category=category,
+                            quotes_dict=quotes_dict,
+                            fx_now=_lfx,
+                            weight_rows=_lwr,
+                            lof_ask1=metrics.get('lof_ask1'),
+                            eur_codes=EUR_FUND_CODES,
+                        )
+                        metrics['local_val'] = _lr.get('local_val')
+                        metrics['local_premium'] = _lr.get('local_premium')
+                        metrics['local_status'] = _lr.get('reason', '')
+                        if _lr.get('local_val') is None:
+                            logger.debug(f"[本地估值] {code} 无值: {_lr.get('reason')}")
+                    except Exception as _e_lv:
+                        logger.debug(f"[本地估值] {code} 计算异常（不影响老逻辑）: {_e_lv}")
+
                 # 4. [V4.0] 精度规范：现价3位、溢价率3位、涨跌幅2位
                 # 先创建 fund_dict 用于存储基金数据
                 fund_dict = fund.to_dict()
@@ -3498,11 +3546,11 @@ class FundService:
                     fund_dict['rt_status_text'] = '截至 %s' % str(_asof)[:10]
 
                 # 精度处理
-                for k in ['price', 'nav', 'static_val', 'rt_val']:
+                for k in ['price', 'nav', 'static_val', 'rt_val', 'local_val']:
                     if k in fund_dict and fund_dict[k]:
                         fund_dict[k] = round(float(fund_dict[k]), 4 if k != 'price' else 3)
                 # 溢价率3位小数
-                for k in ['static_premium', 'rt_premium']:
+                for k in ['static_premium', 'rt_premium', 'local_premium']:
                     if k in fund_dict and fund_dict[k]:
                         fund_dict[k] = round(float(fund_dict[k]), 3)
                 # 涨跌幅2位小数

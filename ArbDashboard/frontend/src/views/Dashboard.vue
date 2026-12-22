@@ -439,6 +439,30 @@ const allColumns: DataTableColumns<any> = [
       return top
     }
   },
+  // ── [2026-12-22 东哥需求] 本地估值核对两列（灰度）──────────────────────────
+  // 与老「实时估值/实时溢价」完全并行、口径对称：权重来自独立表 local_basket_weights，
+  // 不读 fund_basket_weights；稳定运行一段时间后再删老逻辑。
+  {
+    title: '本地估值', key: 'local_val', width: 82, align: 'center',
+    render(row: any) {
+      if (row.local_val && row.local_val > 0) {
+        return h('span', {
+          class: 'num-cell strong',
+          title: row.local_status && row.local_status !== 'ok' ? row.local_status : '本地权重估值（灰度核对列，与 Woody 老链路隔离）'
+        }, row.local_val.toFixed(4))
+      }
+      return h('span', { class: 'num-cell muted', title: row.local_status || '未纳入首批或输入缺失（净值/汇率/实时价/基准价）' }, '-')
+    }
+  },
+  {
+    title: '本地溢价', key: 'local_premium', width: 82, align: 'center',
+    render(row: any) {
+      // 与上方「实时溢价」同口径：现价 / 估值 - 1，便于两列直接横向对比
+      if (!row.local_val || !curPrice(row)) return h('span', { class: 'num-cell muted' }, '-')
+      const p = (curPrice(row) / row.local_val - 1) * 100
+      return h('span', { class: 'num-cell strong compact', style: { color: priceColor(p) } }, formatPremium(p))
+    }
+  },
   {
     title: 'T-2/1日净值', key: 'nav', width: 66, align: 'center',
     render(row: any) { return h('span', { class: 'num-cell muted' }, formatValuation(row.nav)) }
@@ -527,7 +551,7 @@ const allColumns: DataTableColumns<any> = [
   },
 
   {
-    title: '申购', key: 'purchase_status', width: 56, align: 'center',
+    title: '申购', key: 'purchase_status', width: 68, align: 'center',
     render(row: any) {
       const status = row.purchase_status || '未知'
       const limit = row.purchase_limit  // 日累计限定金额（元）
@@ -599,12 +623,23 @@ const renderValWithChg = (val: number, chg: number, precision: number = 4) => {
 }
 
 // [AI-2026-06-26] 新增：格式化申购限额，解决"限大额"无具体数量问题
+// [2026-12-22 东哥需求] 「限大额」直接给出限额量（如 限1千 / 限2万 / 限20元）；
+//   只有确实拿不到数额（purchase_limit 为空或 0）时才退回「限大额」。
 const formatPurchaseLimit = (limit: number | null | undefined): string => {
-  if (limit == null || limit === 0) return '限大额'
-  if (limit >= 1e8 && limit % 1e8 === 0) return `限${limit / 1e8}亿`
-  if (limit >= 1e4 && limit % 1e4 === 0) return `限${limit / 1e4}万`
-  if (limit >= 1000) return `限${Math.round(limit / 100) / 10}千`
-  return `限${limit}`
+  if (limit == null || !(limit > 0)) return '限大额'
+  if (limit >= 1e8) {
+    const v = Math.round(limit / 1e7) / 10   // 亿，保留1位小数
+    return `限${v}亿`
+  }
+  if (limit >= 1e4) {
+    const v = Math.round(limit / 1e3) / 10   // 万，保留1位小数
+    return `限${v}万`
+  }
+  if (limit >= 1000) {
+    const v = Math.round(limit / 100) / 10   // 千，保留1位小数：1000→1千，1500→1.5千
+    return `限${v}千`
+  }
+  return `限${Math.round(limit * 100) / 100}元`
 }
 
 const historyColumns = computed<DataTableColumns<any>>(() => {

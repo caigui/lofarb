@@ -3211,6 +3211,10 @@ def get_funds_realtime_est():
             "realtime_price": r.get("realtime_price"),
             "rt_val": r.get("rt_val"),
             "rt_premium": r.get("rt_premium"),
+            # [2026-12-22 灰度] 本地估值两列：与 Woody 老链路并行，供 H5/前端逐列核对
+            "local_val": r.get("local_val"),
+            "local_premium": r.get("local_premium"),
+            "local_status": r.get("local_status"),
             "category": r.get("category"),
             "name": r.get("fund_name"),
             # [AI-2026-10-09] 冻结机制已取消（东哥拍板：程序估值与时间无关）：get_unified_dashboard_data()

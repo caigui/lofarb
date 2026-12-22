@@ -53,6 +53,10 @@ except Exception:
 # 双保险：源头已过滤，本处仍过滤（老缓存文件 / 未部署新采集器的 VPS 也不会污染 DB）。
 MIN_MARKET_DATE = "2026-01-01"
 
+# [2026-12-22 灰度] 本地因子 provider 分组清单。新增来源实现 FactorProvider 并注册后加到这里即可。
+# 与 Woody 老链路隔离：这些 provider 只写独立表，失败只在自身组降级，不触发流水线熔断。
+LOCAL_PROVIDERS = ('local',)
+
 # [AI-2026-10-11 东哥要求] 各 VPS 数据源的**预期产出时刻**（北京时间；对齐 deploy_vps.py 的 crontab）。
 # 用途：`_try_sync_all_from_vps` 判为 NO_TODAY 时，据此提示"是正常时滞还是已超时"。
 VPS_EXPECTED_TIME = {
@@ -549,15 +553,47 @@ class DailyUpdater(BaseApp):
                 return item['content']
         return None
 
+    def _step1_local_factor_provider(self, today_str: str):
+        """[2026-12-22 灰度] 本地因子 provider 分组：与 Woody 完全解耦，失败只降级自身。
+
+        provider 抽象位于 arbcore.fetchers.local_factor_provider；新增来源只需实现
+        FactorProvider 并注册到 get_provider，再在 LOCAL_PROVIDERS 里加一行。
+        本组只写独立表 local_basket_weights，绝不触碰 Woody 老链路的任何表。
+        """
+        for name in LOCAL_PROVIDERS:
+            try:
+                from arbcore.fetchers.local_factor_provider import get_provider
+                provider = get_provider(name, db=self.db)
+                rep = provider.sync(today_str)
+                if rep.get('skipped'):
+                    self.logger.info(f"✅ [provider:{name}] 今日已同步，跳过（{len(provider.covered_codes())} 只）")
+                elif rep.get('ok'):
+                    self.logger.info(
+                        f"✅ [provider:{name}] 本地因子同步完成: {rep.get('funds')} 只 / "
+                        f"{rep.get('rows')} 行（独立表，未触碰 Woody 老表）")
+                else:
+                    self.logger.warning(f"⚠️ [provider:{name}] 同步未成功，仅本组降级: {rep.get('warnings')}")
+                for w in rep.get('warnings') or []:
+                    self.logger.warning(f"   ⚠️ [provider:{name}] {w}")
+            except Exception as e:
+                # 单组失败绝不影响主流水线（灰度期尤其不能因为新链路拖垮老链路）
+                self.logger.warning(f"⚠️ [provider:{name}] 载入/同步失败，仅本组降级: {e}")
+
     def step1_and_2_fetch_woody_api(self):
         """
         步骤一 & 二：获取 Woody 数据并解析入库
-        实施"安全第一"防御机制：VPS(增量追溯) -> API -> Crawler -> Stop on Failure
+        [2026-12-22 改造] 防御机制改为「按 provider 分组 + 单组降级」：
+          - 本地 provider 组（灰度）先跑，独立防刷、独立失败；
+          - Woody 组维持 VPS -> API -> Crawler 四级，但**不再熔断整条流水线**，
+            取不到今日因子只打降级日志，后续 step3~13 照常更新净值/汇率/基准价/静态估值。
         """
-        self.logger.info("=== 步骤一：获取 Woody 数据，步骤二：解析入库 (增量追溯模式) ===")
+        self.logger.info("=== 步骤一：获取因子数据，步骤二：解析入库 (provider 分组 / 降级模式) ===")
         today_str = datetime.now().strftime('%Y-%m-%d')
         sync_key = "woody_lof_batch"
-        
+
+        # [2026-12-22] 本地因子组：放在 Woody 总闸之前，保证 Woody 今日已打标跳过时本地也照常同步
+        self._step1_local_factor_provider(today_str)
+
         # 🛡️ 总闸检查：今日已处理过（任一通道成功）→ 跳过整步
         if self.db.is_access_synced_today(today_str, sync_key):
             self.logger.info(f"✅ 今日 Woody 因子已处理完毕（防刷标记 {sync_key} 已存在），跳过 VPS 同步与 API 请求。")
@@ -751,15 +787,19 @@ class DailyUpdater(BaseApp):
         except Exception as e:
             self.logger.error(f"❌ [Level 2] 网页爬虫补位失败: {e}", exc_info=True)
 
-        # 🛑 安全熔断：拒绝使用 T-1 历史数据
-        error_msg = "🚨 [致命错误] 无法获取今日最新的 Woody 因子数据！为防止估值失真导致误判，系统已启动安全熔断，停止后续流水线。"
+        # [2026-12-22 东哥拍板] 原「安全熔断」→ 改为「Woody 组降级」：
+        #   旧行为在此 raise RuntimeError，_run_pipeline() 里 step1 是裸调用、没有 try/except，
+        #   导致后面 step3 汇率 / step4 净值价格 / step5 美股价 / step7 校准 / step10~12 静态估值
+        #   全部一起停更 —— 连不依赖 Woody 的数据也被拖垮，影响被放大（12-21 日志实证）。
+        #   新行为：拒绝使用 T-1 历史数据的原则不变（本组不写入任何"今日"因子、不打防刷标），
+        #   但只打降级日志并 return False，让后续步骤照常运行；缺失的 Woody 独占字段由
+        #   本地 provider / 存量权重 / 前端「本地估值」两列核对弥补。
         self.logger.error("-" * 60)
-        self.logger.error(error_msg)
-        self.logger.error("👉 建议检查项：1. VPN 是否已彻底关闭？ 2. 网络是否连通？ 3. Woody 网站是否正常？")
+        self.logger.error("⚠️ [Woody 组降级] 今日未取到最新 Woody 因子，本组不写入、不打防刷标，沿用库内既有因子。")
+        self.logger.error("   ↳ 流水线不熔断：step3~13 照常更新净值/汇率/基准价/静态估值（与 Woody 无关的部分不受影响）。")
+        self.logger.error("   ↳ 建议检查项：1. VPN 是否已彻底关闭？ 2. 网络是否连通？ 3. Woody 网站是否正常？")
         self.logger.error("-" * 60)
-        
-        # 直接抛出异常，强制停止程序运行
-        raise RuntimeError("Woody 因子获取失败，流水线安全中止。")
+        return False
 
     def step2_5_sync_yaml_with_latest_factors(self):
         """步骤2.5：[AI-2026-08-16] 废弃反写 lof_config.yaml，仅保留观测日志。
@@ -1630,6 +1670,12 @@ class DailyUpdater(BaseApp):
             LOCAL_PS_FALLBACK = True
             if LOCAL_PS_FALLBACK:
                 self._local_fallback_purchase_status()
+        else:
+            # [2026-12-22] VPS 通道只给状态，不含「日累计限定金额」→ 状态成功后补抓一次限额
+            try:
+                self.sync_purchase_limits_local()
+            except Exception as e:
+                self.logger.warning(f"⚠️ [申赎限额] 刷新失败（不影响状态）: {e}")
 
     def _fetch_purchase_status_em(self, code, start, end, timeout=8):
         """[2026-12-21] 直连东财 lsjz 接口取单只基金最新申赎状态（不依赖 akshare）。
@@ -1681,6 +1727,260 @@ class DailyUpdater(BaseApp):
                 last_err = e
         raise last_err if last_err is not None else RuntimeError('no response')
 
+    @staticmethod
+    def _parse_js_object(text):
+        """把东财 JS 字面量（var reData={...}）解析成 dict：严格 JSON → akshare jsonish → 正则兜底。"""
+        if not text:
+            raise ValueError('empty text')
+        try:
+            return json.loads(text)
+        except Exception:
+            pass
+        try:
+            from akshare.utils.jsonish import loads as _js_loads
+            return _js_loads(text)
+        except Exception:
+            pass
+        # 既无 akshare 又非严格 JSON 时的兜底：单引号字符串 → 双引号、无引号键 → 加引号、去尾逗号
+        s = re.sub(r"'((?:[^'\\]|\\.)*)'", lambda mm: json.dumps(mm.group(1).replace("\\'", "'")), text)
+        s = re.sub(r'([{,])\s*([A-Za-z_$][\w$]*)\s*:', r'\1"\2":', s)
+        s = re.sub(r',\s*([}\]])', r'\1', s)
+        return json.loads(s)
+
+    @staticmethod
+    def _parse_limit_value(val):
+        """东财限额字段 → float 元；'-' / '' / None / 非法 → None。支持 '1,000'、'10万'、'1.5亿'。"""
+        if val is None:
+            return None
+        if isinstance(val, (int, float)):
+            try:
+                if pd.isna(val):
+                    return None
+            except Exception:
+                pass
+            return float(val)
+        s = str(val).strip().replace(',', '').replace('，', '')
+        if s in ('', '-', '--', 'nan', 'None', 'null'):
+            return None
+        m = re.match(r'^([0-9]+(?:\.[0-9]+)?)\s*(万|亿)?\s*元?$', s)
+        if not m:
+            return None
+        try:
+            v = float(m.group(1))
+        except Exception:
+            return None
+        if m.group(2) == '万':
+            v *= 1e4
+        elif m.group(2) == '亿':
+            v *= 1e8
+        return v
+
+    def _fetch_purchase_table_em(self, timeout=25):
+        """[2026-12-22] 抓东财「基金申购状态」全市场表（与 akshare fund_purchase_em 同一数据源）。
+
+        GET https://fund.eastmoney.com/Data/Fund_JJJZ_Data.aspx?t=8&page=1,50000&js=reData&sort=fcode,asc
+        返回 {基金代码: {'purchase_status','redemption_status','purchase_limit','purchase_fee'}}。
+        行结构（13 列，可能带前置序号列）：0 代码 1 简称 2 类型 3 净值 4 报告时间 5 申购状态 6 赎回状态
+        7 下一开放日 8 购买起点 9 日累计限定金额（元） 10 '-' 11 '-' 12 手续费。
+        失败抛异常，由调用方决定降级（只告警、保留原值）。
+        """
+        import requests
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Referer': 'https://fund.eastmoney.com/Fund_sgzt_bzdm.html',
+        }
+        params = {'t': '8', 'page': '1,50000', 'js': 'reData', 'sort': 'fcode,asc'}
+        last_err = None
+        for scheme in ('https', 'http'):
+            try:
+                r = requests.get(
+                    f'{scheme}://fund.eastmoney.com/Data/Fund_JJJZ_Data.aspx',
+                    params=params, headers=headers, timeout=timeout,
+                    verify=False, proxies={'http': None, 'https': None},
+                )
+                if r.status_code != 200:
+                    last_err = RuntimeError(f'HTTP {r.status_code}')
+                    continue
+                raw = r.content or b''
+                try:
+                    txt = raw.decode('utf-8')
+                except UnicodeDecodeError:
+                    txt = raw.decode('gb18030', 'ignore')
+                m = re.search(r'\{.*\}', txt, re.S)
+                if not m:
+                    last_err = RuntimeError(f'响应非 JSON（{len(txt)} 字符）')
+                    continue
+                data = self._parse_js_object(m.group(0))
+                rows = data.get('datas') or []
+                out = {}
+                for row in rows:
+                    if not isinstance(row, (list, tuple)) or len(row) < 10:
+                        continue
+                    # 定位代码列：正常 0 位；若带前置「序号」则 1 位。之后按偏移取字段（只认 13 列布局）
+                    p = None
+                    for cand in (0, 1):
+                        if len(row) > cand and re.fullmatch(r'\d{6}', str(row[cand]).strip()):
+                            p = cand
+                            break
+                    if p is None:
+                        continue
+                    body = row[p:]
+                    if len(body) < 13:
+                        continue
+                    code = str(body[0]).strip()
+                    fee_raw = str(body[12]).strip() if body[12] is not None else ''
+                    fee = fee_raw.replace('%', '') if fee_raw not in ('', '-', '--', 'nan', 'None') else None
+                    lim = self._parse_limit_value(body[9])
+                    if lim is not None and lim <= 0:
+                        lim = None  # 东财表里 0 表示「未设数额/不限」，不能当限额 0 元写库
+                    out[code] = {
+                        'purchase_status': str(body[5] or '').strip(),
+                        'redemption_status': str(body[6] or '').strip(),
+                        'purchase_limit': lim,
+                        'purchase_fee': fee,
+                    }
+                if out:
+                    return out
+                last_err = RuntimeError('datas 为空')
+            except Exception as e:
+                last_err = e
+        raise last_err if last_err is not None else RuntimeError('no response')
+
+    def _fetch_purchase_limit_detail(self, code, timeout=8):
+        """[2026-12-22] 单只基金详情页兜底抓「单日累计购买上限」（只在全市场表未给数额时用）。"""
+        import requests
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Referer': 'https://fund.eastmoney.com/',
+        }
+        for scheme in ('https', 'http'):
+            try:
+                r = requests.get(
+                    f'{scheme}://fund.eastmoney.com/{code}.html',
+                    headers=headers, timeout=timeout, verify=False,
+                    proxies={'http': None, 'https': None},
+                )
+                if r.status_code != 200:
+                    continue
+                try:
+                    txt = r.content.decode('utf-8')
+                except UnicodeDecodeError:
+                    txt = r.content.decode('gb18030', 'ignore')
+                plain = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', txt))
+                pats = (
+                    r'单日累计购买上限\s*([0-9][0-9,.]*\s*[万亿]?)\s*元',
+                    r'日累计购买上限\s*([0-9][0-9,.]*\s*[万亿]?)\s*元',
+                    r'单日申购上限\s*([0-9][0-9,.]*\s*[万亿]?)\s*元',
+                )
+                for pat in pats:
+                    mm = re.search(pat, plain)
+                    if mm:
+                        v = self._parse_limit_value(mm.group(1))
+                        if v is not None and v > 0:
+                            return v
+                return None
+            except Exception:
+                continue
+        return None
+
+    def sync_purchase_limits_local(self, codes=None, timeout=25):
+        """[2026-12-22] 本地刷新申购限额（fund_purchase_status.purchase_limit / purchase_fee）。
+
+        背景：_local_fallback_purchase_status 走 lsjz 只拿得到 SGZT/SHZT（状态），拿不到
+        「日累计限定金额」→ purchase_limit 长期为空 → 看板「申购」列只能显示笼统的「限大额」。
+        做法：抓东财全市场申购状态表（含日累计限定金额），只回写 unified_fund_list（或传入 codes）
+        的标的；表里没给数额但状态为限购的，再逐只从详情页补抓上限。失败只 WARNING、保留原值、幂等。
+        """
+        conn = self.db._get_conn()
+        try:
+            if codes is None:
+                codes = [str(r[0]) for r in conn.execute("SELECT fund_code FROM unified_fund_list").fetchall() if r[0]]
+            else:
+                codes = [str(c) for c in codes]
+            cur_status = {
+                str(r[0]): (r[1] or '')
+                for r in conn.execute("SELECT fund_code, purchase_status FROM fund_purchase_status").fetchall()
+            }
+        finally:
+            conn.close()
+        summary = {'ok': False, 'table': 0, 'updated': 0, 'no_limit': [], 'detail_filled': [], 'detail_miss': [], 'miss_table': []}
+        if not codes:
+            return summary
+        try:
+            table = self._fetch_purchase_table_em(timeout=timeout)
+        except Exception as e:
+            self.logger.warning(f"⚠️ [申赎限额] 东财全市场限额表抓取失败，保留原 purchase_limit: {e}")
+            return summary
+        summary['ok'] = True
+        summary['table'] = len(table)
+
+        now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        updated = 0
+        conn = self.db._get_conn()
+        try:
+            for code in codes:
+                rec = table.get(code)
+                if not rec:
+                    summary['miss_table'].append(code)
+                    continue
+                st = cur_status.get(code, '')
+                limited = ('限' in st) or ('限' in (rec.get('purchase_status') or ''))
+                limit = rec.get('purchase_limit')
+                if limit is None and limited:
+                    # 全市场表未给数额 → 详情页兜底（只对限购且缺数额的少量标的）
+                    v = self._fetch_purchase_limit_detail(code)
+                    if v is not None and v > 0:
+                        limit = v
+                        summary['detail_filled'].append(code)
+                    else:
+                        summary['detail_miss'].append(code)
+                fee = rec.get('purchase_fee')
+                if limit is None:
+                    # 没有可用数额：保留原有 purchase_limit（不覆盖，避免把已知限额清空）；
+                    # 仅当原状态为空时顺手用表里的状态补上
+                    if code not in cur_status:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO fund_purchase_status (fund_code, purchase_status, redemption_status, purchase_limit, purchase_fee, updated_at) VALUES (?,?,?,?,?,?)",
+                            (code, rec.get('purchase_status') or '', rec.get('redemption_status') or '', None, fee, now_str),
+                        )
+                        updated += 1
+                    elif not st and rec.get('purchase_status'):
+                        conn.execute(
+                            "UPDATE fund_purchase_status SET purchase_status=?, redemption_status=COALESCE(NULLIF(?, ''), redemption_status), updated_at=? WHERE fund_code=?",
+                            (rec['purchase_status'], rec.get('redemption_status') or '', now_str, code),
+                        )
+                        updated += 1
+                    continue
+                if code not in cur_status:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO fund_purchase_status (fund_code, purchase_status, redemption_status, purchase_limit, purchase_fee, updated_at) VALUES (?,?,?,?,?,?)",
+                        (code, rec.get('purchase_status') or '', rec.get('redemption_status') or '', limit, fee, now_str),
+                    )
+                elif fee is not None:
+                    conn.execute(
+                        "UPDATE fund_purchase_status SET purchase_limit=?, purchase_fee=?, updated_at=? WHERE fund_code=?",
+                        (limit, fee, now_str, code),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE fund_purchase_status SET purchase_limit=?, updated_at=? WHERE fund_code=?",
+                        (limit, now_str, code),
+                    )
+                updated += 1
+            conn.commit()
+        finally:
+            conn.close()
+
+        summary['updated'] = updated
+        self.logger.info(
+            f"✅ [申赎限额] 本地刷新完成: 表内命中 {len(codes) - len(summary['miss_table'])}/{len(codes)} 只，"
+            f"写入限额 {updated} 只；详情页补抓 {len(summary['detail_filled'])} 只"
+            + (f"，仍无数额 {len(summary['detail_miss'])} 只（{summary['detail_miss'][:8]}）" if summary['detail_miss'] else "")
+        )
+        if summary['miss_table']:
+            self.logger.warning(f"⚠️ [申赎限额] 全市场表未命中: {summary['miss_table'][:8]}")
+        return summary
+
     def _local_fallback_purchase_status(self):
         """[2026-12-19；2026-12-21 重构] VPS 申赎通道不可用时的本地直采兜底。
 
@@ -1696,7 +1996,12 @@ class DailyUpdater(BaseApp):
         # 防刷：逐只请求约 1 分钟，一天刷一次即可（申赎状态非分钟级变化）。
         #   需强制重刷时删 access_sync_status 中 (today, 'ps_local_sync') 记录。
         if self.db.is_access_synced_today(today_str, 'ps_local_sync'):
-            self.logger.info("✅ [申赎兜底] 今日已本地刷新过，跳过")
+            self.logger.info("✅ [申赎兜底] 今日已本地刷新过状态，跳过逐只状态直采")
+            # [2026-12-22] 状态已刷过也要补一次限额（全市场表只 1 次请求，成本极低，幂等）
+            try:
+                self.sync_purchase_limits_local()
+            except Exception as e:
+                self.logger.warning(f"⚠️ [申赎限额] 刷新失败（不影响状态）: {e}")
             return
         conn = self.db._get_conn()
         try:
@@ -1770,6 +2075,12 @@ class DailyUpdater(BaseApp):
             self.db.mark_access_synced(today_str, 'ps_local_sync')
         else:
             self.logger.warning("⚠️ [申赎兜底] 失败率偏高，未打今日防刷标，下次运行将重试")
+        # [2026-12-22] 状态写完后，补抓「日累计限定金额」写 purchase_limit（看板显示「限1千」而非「限大额」）。
+        #   独立 try：限额抓取失败只告警，不影响上面的状态更新结果。
+        try:
+            self.sync_purchase_limits_local()
+        except Exception as e:
+            self.logger.warning(f"⚠️ [申赎限额] 刷新失败（不影响状态）: {e}")
 
     def step5_fetch_usa_market_data(self, weekend_mode=False):
         """步骤五：抓取美股市场交易数据"""
@@ -3559,9 +3870,22 @@ class DailyUpdater(BaseApp):
         self.logger.info(f"✅ [{fund_code}] 期货官方估值({symbol}) 更新 {count} 条 static_val")
 
     def run(self, nav_only=False, refresh_morning=False, static_valuation=False, daily_close=False,
-            purchase_status=False):
+            purchase_status=False, purchase_limit=False):
         today_str = datetime.now().strftime('%Y-%m-%d')
         now = datetime.now()
+
+        if purchase_limit:
+            # [2026-12-22] 独立限额模式：只抓东财全市场申购状态表里的「日累计限定金额」→ purchase_limit，
+            #   1 次请求，几秒完成，不受交易日门控/防刷限制，可随时补跑。
+            self.logger.info("🚀 [限额模式] 仅刷新基金申购限额 (purchase_limit)...")
+            try:
+                rep = self.sync_purchase_limits_local()
+                if not rep.get('ok'):
+                    self.logger.warning("⚠️ [限额模式] 未取到东财限额表（网络不可达/响应异常），原值保持不变")
+            except Exception as e:
+                self.logger.error(f"❌ [限额模式] 执行失败: {e}")
+            self.logger.info("🎉 [限额模式] 执行结束！")
+            return
 
         if static_valuation:
             self.logger.info("🚀 [静态估值模式] 仅执行静态估值计算 (step10 + step11 + step12)...")
@@ -3898,6 +4222,7 @@ if __name__ == "__main__":
     parser.add_argument("--static-valuation", action="store_true", help="仅计算静态估值 (step10 + step11)")
     parser.add_argument("--daily-close", action="store_true", help="收盘后专用: 写当日收盘价+净值+静态估值(公共API)")
     parser.add_argument("--purchase-status", action="store_true", help="仅同步基金申购/赎回状态 (step4.5)，不受交易日门控")
+    parser.add_argument("--purchase-limit", action="store_true", help="仅刷新基金申购限额 purchase_limit（东财全市场表，1 次请求，不受交易日门控）")
     args = parser.parse_args()
 
     # [AI-2026-11-29] 开机补发：优先补发上次运行遗留的本地待发告警（通道此刻若恢复即送出）。
@@ -3953,7 +4278,7 @@ if __name__ == "__main__":
         _n_pruned = prune_daily_logs()
         if _n_pruned:
             print(f"[LOG-PRUNE] 已清理 {_n_pruned} 个历史 daily_updater 日志（保留最近 {DAILY_LOG_RETAIN} 个）")
-        DailyUpdater().run(nav_only=args.nav_only, refresh_morning=args.refresh_morning, static_valuation=args.static_valuation, daily_close=args.daily_close, purchase_status=args.purchase_status)
+        DailyUpdater().run(nav_only=args.nav_only, refresh_morning=args.refresh_morning, static_valuation=args.static_valuation, daily_close=args.daily_close, purchase_status=args.purchase_status, purchase_limit=args.purchase_limit)
     finally:
         if locked:
             try:

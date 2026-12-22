@@ -1,0 +1,113 @@
+{
+  "_comment": "[2026-12-22 灰度] 本地估值首批权重配置。与 Woody 老链路完全隔离：本文件只喂 local_basket_weights 表与「本地估值/本地溢价」两列，不写 fund_basket_weights、不改 unified_fund_list。稳定运行一段时间、确认与老口径一致后再逐步替换为自建数据源，最后才删老逻辑。",
+  "_rules": [
+    "weight 为百分数（0-100），单只基金 components 权重和须约等于 100；写入时由 provider 归一化校验。",
+    "position 为小数仓位（与 unified_fund_list.pos_ratio 同口径），仅作本地估值参考，不回写 DB。",
+    "symbol 沿用 Woody 口径：^XXX-EU/-JP/-HK 为区域时段变体，取实时价时折叠到基础代码，取基准价时按完整 symbol 精确匹配。",
+    "basket_date 记录权重来源日，用于陈旧告警；超过 max_stale_days 天只告警不阻断。"
+  ],
+  "version": 1,
+  "source": "arb_master.db fund_basket_weights 最新一日快照（首批照抄老口径，便于逐列核对）",
+  "effective_date": "2026-12-22",
+  "max_stale_days": 10,
+  "funds": [
+    {
+      "code": "160719",
+      "name": "嘉实黄金",
+      "category": "黄金原油",
+      "position": 0.95,
+      "related_index": "GLD",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "GLD", "weight": 55.87},
+        {"symbol": "^GLD-EU", "weight": 44.13}
+      ]
+    },
+    {
+      "code": "160723",
+      "name": "嘉实原油",
+      "category": "黄金原油",
+      "position": 0.90,
+      "related_index": "USO",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "USO", "weight": 56.61},
+        {"symbol": "^USO-EU", "weight": 43.39}
+      ]
+    },
+    {
+      "code": "161116",
+      "name": "易方达黄金",
+      "category": "黄金原油",
+      "position": 0.95,
+      "related_index": "GLD",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "GLD", "weight": 85.29},
+        {"symbol": "^GLD-EU", "weight": 14.71}
+      ]
+    },
+    {
+      "code": "161129",
+      "name": "易方达原油",
+      "category": "黄金原油",
+      "position": 0.96,
+      "related_index": "USO",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "USO", "weight": 57.44},
+        {"symbol": "^USO-EU", "weight": 39.32},
+        {"symbol": "^USO-HK", "weight": 3.24}
+      ]
+    },
+    {
+      "code": "163208",
+      "name": "诺安油气能源",
+      "category": "黄金原油",
+      "position": 0.96,
+      "related_index": "XLE",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "XLE", "weight": 81.04},
+        {"symbol": "USO", "weight": 18.96}
+      ]
+    },
+    {
+      "code": "164701",
+      "name": "汇添富贵金属",
+      "category": "黄金原油",
+      "position": 0.99,
+      "related_index": "GLD",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "GLD", "weight": 100.0}
+      ]
+    },
+    {
+      "code": "165513",
+      "name": "中信保诚",
+      "category": "黄金原油",
+      "position": 1.07,
+      "related_index": "GLD",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "GLD", "weight": 84.48},
+        {"symbol": "^GLD-EU", "weight": 10.56},
+        {"symbol": "^GLD-JP", "weight": 4.96}
+      ]
+    },
+    {
+      "code": "501018",
+      "name": "南方原油",
+      "category": "黄金原油",
+      "position": 0.94,
+      "related_index": "USO",
+      "basket_date": "2026-12-17",
+      "components": [
+        {"symbol": "USO", "weight": 44.33},
+        {"symbol": "^USO-EU", "weight": 40.48},
+        {"symbol": "^USO-JP", "weight": 15.19}
+      ]
+    }
+  ]
+}
