@@ -1631,27 +1631,72 @@ class DailyUpdater(BaseApp):
             if LOCAL_PS_FALLBACK:
                 self._local_fallback_purchase_status()
 
+    def _fetch_purchase_status_em(self, code, start, end, timeout=8):
+        """[2026-12-21] 直连东财 lsjz 接口取单只基金最新申赎状态（不依赖 akshare）。
+
+        返回 (申购状态, 赎回状态)，都取不到时返回 None。
+        与 arbcore/fetchers/historical/eastmoney.py 同一接口，但：
+          1. 显式 proxies={'http': None, 'https': None} 绕开环境代理；
+          2. 先 https 后 http 兜底。
+        """
+        import requests
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Referer': 'https://fundf10.eastmoney.com/',
+        }
+        params = {
+            'fundCode': code,
+            'pageIndex': 1,
+            'pageSize': 10,
+            'startDate': f'{start[:4]}-{start[4:6]}-{start[6:]}',
+            'endDate': f'{end[:4]}-{end[4:6]}-{end[6:]}',
+        }
+        last_err = None
+        for scheme in ('https', 'http'):
+            try:
+                r = requests.get(
+                    f'{scheme}://api.fund.eastmoney.com/f10/lsjz',
+                    params=params, headers=headers, timeout=timeout,
+                    verify=False, proxies={'http': None, 'https': None},
+                )
+                if r.status_code != 200:
+                    last_err = RuntimeError(f'HTTP {r.status_code}')
+                    continue
+                js = r.json() or {}
+                lst = ((js.get('Data') or {}).get('LSJZList')) or []
+                if not lst:
+                    return None
+                # 接口按日期倒序，取最近一条有状态的记录
+                for item in lst:
+                    ps = str(item.get('SGZT') or '').strip()
+                    rs = str(item.get('SHZT') or '').strip()
+                    if ps in ('nan', 'None'):
+                        ps = ''
+                    if rs in ('nan', 'None'):
+                        rs = ''
+                    if ps or rs:
+                        return (ps or None, rs or None)
+                return None
+            except Exception as e:
+                last_err = e
+        raise last_err if last_err is not None else RuntimeError('no response')
+
     def _local_fallback_purchase_status(self):
-        """[2026-12-19] VPS 申赎通道不可用时的本地 AKShare 直采兜底。
+        """[2026-12-19；2026-12-21 重构] VPS 申赎通道不可用时的本地直采兜底。
 
-        数据源：ak.fund_etf_fund_info_em(fund=code, start_date, end_date) 逐只取
-        最新一条「申购状态/赎回状态」。该接口覆盖场内 ETF/LOF（与东财 fund_purchase_em
-        的场外基金互补），实测 135 只标的均可取到。
+        数据源：直连东财 lsjz 接口（原 akshare.fund_etf_fund_info_em 背后也是同一接口，
+        但服务器 12-21 实测 135 只 0.145s 全失败——akshare 立即抛异常且被 debug 吞掉，
+        典型根因是环境代理不可用/akshare 版本漂移；直连可显式绕开代理并把失败原因
+        聚合后以 WARNING 打出）。逐只取最近 30 天最新一条「申购状态/赎回状态」。
 
-        写入策略：只处理 unified_fund_list 的标的；已存在则更新状态（申赎状态会真实
-        变化，需每日刷新），但保留 purchase_fee/redemption_fee/purchase_limit；幂等。
+        写入策略：只处理 unified_fund_list 的标的；已存在则仅更新状态字段，
+        保留 purchase_fee/redemption_fee/purchase_limit；幂等。
         """
         today_str = datetime.now().strftime('%Y-%m-%d')
-        # 防刷：本步逐只请求约 3.5 分钟，一天刷一次即可（申赎状态非分钟级变化）。
-        #   清晨刷新分支不清除此标记，故不会重复刷。需强制重刷时删 access_sync_status
-        #   中 (today, 'ps_local_sync') 记录。
+        # 防刷：逐只请求约 1 分钟，一天刷一次即可（申赎状态非分钟级变化）。
+        #   需强制重刷时删 access_sync_status 中 (today, 'ps_local_sync') 记录。
         if self.db.is_access_synced_today(today_str, 'ps_local_sync'):
             self.logger.info("✅ [申赎兜底] 今日已本地刷新过，跳过")
-            return
-        try:
-            import akshare as ak
-        except ImportError:
-            self.logger.warning("ℹ️ [申赎兜底] akshare 不可用，跳过本地申赎刷新")
             return
         conn = self.db._get_conn()
         try:
@@ -1664,50 +1709,62 @@ class DailyUpdater(BaseApp):
         # 近 30 天窗口，取最新一条有状态的行
         start = (datetime.now() - timedelta(days=30)).strftime('%Y%m%d')
         end = datetime.now().strftime('%Y%m%d')
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _one(code):
+            try:
+                res = self._fetch_purchase_status_em(code, start, end)
+                if res is None:
+                    return code, None, 'empty_status(接口无状态字段)'
+                return code, res, None
+            except Exception as e:
+                return code, None, f'{type(e).__name__}: {str(e)[:120]}'
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            results = list(ex.map(_one, codes))
+
         updated = 0
         failed = []
-        for code in codes:
-            try:
-                df = ak.fund_etf_fund_info_em(fund=code, start_date=start, end_date=end)
-                if df is None or df.empty:
+        err_cnt = {}
+        now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        conn = self.db._get_conn()
+        try:
+            for code, res, err in results:
+                if err:
                     failed.append(code)
+                    err_cnt[err] = err_cnt.get(err, 0) + 1
                     continue
-                # 取最新一行（接口按日期升序）
-                last = df.iloc[-1]
-                ps = str(last.get('申购状态', '') or '').strip()
-                rs = str(last.get('赎回状态', '') or '').strip()
-                if not ps and not rs:
-                    failed.append(code)
-                    continue
-                if ps in ('nan', 'None', '') : ps = None
-                if rs in ('nan', 'None', '') : rs = None
-                conn = self.db._get_conn()
-                try:
-                    exists = conn.execute(
-                        "SELECT 1 FROM fund_purchase_status WHERE fund_code=?", (code,)
-                    ).fetchone()
-                    if exists:
-                        # 更新状态，保留 fee/limit（申赎状态会变化，需每日刷新）
-                        conn.execute(
-                            "UPDATE fund_purchase_status SET purchase_status=?, redemption_status=?, updated_at=? WHERE fund_code=?",
-                            (ps, rs, datetime.now().strftime('%Y-%m-%d %H:%M:%S'), code),
-                        )
-                    else:
-                        conn.execute(
-                            "INSERT INTO fund_purchase_status (fund_code, purchase_status, redemption_status, updated_at) VALUES (?,?,?,?)",
-                            (code, ps, rs, datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
-                        )
-                    conn.commit()
-                    updated += 1
-                finally:
-                    conn.close()
-            except Exception as e:
-                self.logger.debug(f"   [申赎兜底] {code} 取数失败: {e}")
-                failed.append(code)
+                ps, rs = res
+                exists = conn.execute(
+                    "SELECT 1 FROM fund_purchase_status WHERE fund_code=?", (code,)
+                ).fetchone()
+                if exists:
+                    # 更新状态，保留 fee/limit（申赎状态会变化，需每日刷新）
+                    conn.execute(
+                        "UPDATE fund_purchase_status SET purchase_status=?, redemption_status=?, updated_at=? WHERE fund_code=?",
+                        (ps, rs, now_str, code),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO fund_purchase_status (fund_code, purchase_status, redemption_status, updated_at) VALUES (?,?,?,?)",
+                        (code, ps, rs, now_str),
+                    )
+                updated += 1
+            conn.commit()
+        finally:
+            conn.close()
+
         self.logger.info(
             f"✅ [申赎兜底] 本地直采完成: 更新 {updated}/{len(codes)} 只，失败 {len(failed)} 只"
             + (f"（失败样例: {failed[:8]}）" if failed else "")
         )
+        if failed:
+            # [2026-12-21] 失败原因打到 WARNING（原来只有 debug 才看得到，等于黑盒）
+            top = sorted(err_cnt.items(), key=lambda kv: -kv[1])[:3]
+            self.logger.warning(
+                "⚠️ [申赎兜底] 失败原因分布: " + " | ".join(f"{k} ×{v}" for k, v in top)
+            )
         # 失败率 <20% 才打防刷标；否则不打标，下次运行重试补齐
         if len(failed) < len(codes) * 0.2:
             self.db.mark_access_synced(today_str, 'ps_local_sync')

@@ -834,9 +834,10 @@ async def lifespan(app: FastAPI):
         logger.warning(f"⚠️ [AFTER_HOURS] 盘后收盘价兜底调度器启动失败: {e}")
 
     # [套利提醒] 定时扫描套利机会 → 钉钉推送（移植自 auto/palmmicro.py 提醒逻辑）。
-    # 总开关 ARB_ALERT_ENABLED=1 开启；默认关闭，避免未配置钉钉时打扰。
+    # [2026-12-22] 默认开启：未设 ARB_ALERT_ENABLED 或设为非 "0" 值均启用调度器；
+    #   需要关闭时显式设 ARB_ALERT_ENABLED=0（避免服务器只升级代码不更新 systemd 单元时静默不发）。
     # 复用模块级 fund_service 实例，不重复启动行情线程。扫描仅交易时段执行。
-    if os.environ.get("ARB_ALERT_ENABLED", "0") == "1":
+    if os.environ.get("ARB_ALERT_ENABLED", "1").strip() != "0":
         try:
             from services.arbitrage_alert import run_scheduler as _arbitrage_alert_scheduler
             _alert_interval = int(os.environ.get("ARB_ALERT_INTERVAL", "30"))
@@ -846,7 +847,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"⚠️ [套利提醒] 调度器启动失败: {e}")
     else:
-        logger.info("[套利提醒] 未启用（设 ARB_ALERT_ENABLED=1 开启钉钉套利提醒）")
+        logger.info("[套利提醒] 已关闭（ARB_ALERT_ENABLED=0；默认开启，无需设置该变量）")
 
     # [AI-2026-08-25] 事件循环卡死自曝 watchdog（纯诊断，零业务逻辑）
     # 背景：IB/银河QMT 手动重连后 ~25s 事件循环被同步调用堵死（HTTP 全超时），进程随后无声崩溃。
