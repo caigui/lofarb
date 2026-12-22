@@ -2413,31 +2413,55 @@ class FundService:
                         p = valid_prices.iloc[0]['price']
                         metrics['price'] = float(p) if p is not None and float(p) > 0 else 0.0
 
-                    for col in ['volume', 'trade_volume', 'shares', 'shares_added']:
+                    # [2026-12-22] 成交额/成交量仍按「最近非空值」取；份额/新增/换手率改到下方
+                    #   按「最近一个有份额的交易日」整行配对取数（不再各自独立 dropna）。
+                    for col in ['volume', 'trade_volume']:
                         valid_series = metrics_df.dropna(subset=[col])
                         metrics[col] = float(valid_series.iloc[0][col]) if not valid_series.empty else 0.0
 
-                    # [AI-2026-08-06] 修复：新增份额必须基于【相邻交易日】差值；
-                    # 若前一日份额缺失(如 VPS 当日漏采)，则显式留空(None)，禁止跨日兜底造出假差值(如 8-6减8-4)
-                    if 'shares' in metrics_df.columns and len(metrics_df) >= 2:
-                        _sa = metrics_df.dropna(subset=['shares']).sort_values('date')
-                        if len(_sa) >= 2:
-                            _prev = _sa['shares'].shift(1)
-                            _gap = (pd.to_datetime(_sa['date']) - pd.to_datetime(_sa['date'].shift(1))).dt.days
-                            _added = (_sa['shares'] - _prev).where(_prev.notna() & (_gap <= 4))
-                            _last = _added.iloc[-1]
-                            if pd.notna(_last):
-                                metrics['shares_added'] = float(_last)
-                            else:
-                                metrics['shares_added'] = None  # 中间日缺失，不跨日兜底
-
-                    # [2026-07-30] 换手率(%) = 成交量(手) / 份额(万)，与 woody 网页对齐
-                    #   推导：手×100=份；万×10000=份；份/份×100 = 手/万，故 trade_volume/shares 直接为百分比数值
-                    # 注意：历史表 turnover_rate 字段是旧口径残留，主面板不再信任，一律重算
-                    tv = metrics.get('trade_volume', 0)  # 成交量（手）
-                    sh = metrics.get('shares', 0)        # 份额（万份）
-                    if tv > 0 and sh > 0:
-                        metrics['turnover_rate'] = tv / sh
+                    # [2026-12-22 FIX] 份额/新增/换手率：统一锚定「最近一个有份额的交易日」这一行。
+                    #   原实现把 shares 与 shares_added 也放进上面的逐列 dropna 取 iloc[0]：
+                    #   份额缺失日(如 12-21 直采失败)会拿 12-18 的旧 shares 配 12-21 的新
+                    #   trade_volume 跨日混算换手率，shares_added 也会显示旧日差值。
+                    #   现改为：份额=最近有份额那行；新增=该行 − 上一有份额行（须为相邻 A 股
+                    #   交易日，走交易日历而非自然日<=4 近似）；换手率只用该行同日的 trade_volume。
+                    #   该日无成交量 → 留 None（前端显 '-'，宁缺毋假）。
+                    metrics['shares'] = 0
+                    metrics['shares_added'] = None
+                    metrics['turnover_rate'] = None
+                    metrics['shares_date'] = None
+                    _sh_row = None
+                    if 'shares' in metrics_df.columns:
+                        _sh_rows = metrics_df.dropna(subset=['shares']).sort_values('date')
+                    else:
+                        _sh_rows = metrics_df.iloc[0:0]
+                    if not _sh_rows.empty:
+                        _sh_row = _sh_rows.iloc[-1]
+                        _sh_date = str(_sh_row['date'])[:10]
+                        _sh_val = float(_sh_row['shares'])
+                        metrics['shares'] = _sh_val
+                        metrics['shares_date'] = _sh_date
+                        if len(_sh_rows) >= 2:
+                            _pv = _sh_rows.iloc[-2]
+                            _pv_date = str(_pv['date'])[:10]
+                            try:
+                                from arbcore.utils.market_calendar import are_adjacent_trading_days as _adj_td
+                                _is_adj = _adj_td(_pv_date, _sh_date)
+                            except Exception:
+                                _is_adj = False
+                            if _is_adj:
+                                metrics['shares_added'] = round(_sh_val - float(_pv['shares']), 4)
+                        # [2026-07-30] 换手率(%) = 成交量(手) / 份额(万)，与 woody 网页对齐
+                        #   推导：手×100=份；万×10000=份；份/份×100 = 手/万，故 trade_volume/shares 直接为百分比数值
+                        # 注意：历史表 turnover_rate 字段是旧口径残留，主面板不再信任，一律重算；
+                        #   且必须取「份额所在日」同一天的 trade_volume，禁止跨日错配。
+                        _tv_same = _sh_row['trade_volume'] if 'trade_volume' in _sh_rows.columns else None
+                        try:
+                            _tv_same = float(_tv_same) if _tv_same is not None and not pd.isna(_tv_same) else 0.0
+                        except (TypeError, ValueError):
+                            _tv_same = 0.0
+                        if _tv_same > 0 and _sh_val > 0:
+                            metrics['turnover_rate'] = _tv_same / _sh_val
 
                     # [AI-2026-10-08 FIX] 涨跌幅「昨收」错位一天 —— 原实现无条件取 valid_prices.iloc[1]，
                     #   隐含假设 iloc[0] 是"当日行"。但当日行由 daily_updater 在收盘后（北京 15:1x）才落库
@@ -3758,14 +3782,37 @@ DailyUpdater()._step4_fetch_prices()
 
             # [AI-2026-08-06] 修复：新增份额须基于【相邻交易日】差值；
             # 中间日缺失(如 VPS 漏采)时显式留空，禁止跨日兜底造出假差值。
-            # df 按 date DESC，改为升序后用 shift(1) 取严格前一日，仅当前一日有值且间隔<=4天才算。
+            # [2026-12-22] 相邻判定改走 A 股交易日历（are_adjacent_trading_days），
+            #   取代「自然日差 <= 4」近似：长假(国庆/春节)后首个交易日也能正确求差，
+            #   隔了一个交易日未采到的行则不再误判为相邻。
             if 'shares' in df.columns:
-                _asc = df.sort_values('date')
-                _prev = _asc['shares'].shift(1)
-                _gap = (pd.to_datetime(_asc['date']) - pd.to_datetime(_asc['date'].shift(1))).dt.days
-                _calc = (_asc['shares'] - _prev).where(_prev.notna() & (_gap <= 4))
-                _asc['shares_added'] = _calc
-                df['shares_added'] = _asc['shares_added']
+                _asc = df.sort_values('date').reset_index(drop=True)
+                try:
+                    from arbcore.utils.market_calendar import are_adjacent_trading_days as _adj_td
+                except Exception:
+                    _adj_td = None
+                _sa_map = {}
+                _prev_d = None
+                _prev_sh = None
+                for _i in range(len(_asc)):
+                    _d = str(_asc.at[_i, 'date'])[:10]
+                    _sh = _asc.at[_i, 'shares']
+                    _val = None
+                    if not pd.isna(_sh) and _prev_sh is not None:
+                        if _adj_td is not None:
+                            _ok = _adj_td(_prev_d, _d)
+                        else:
+                            try:
+                                _ok = (pd.to_datetime(_d) - pd.to_datetime(_prev_d)).days <= 4
+                            except Exception:
+                                _ok = False
+                        if _ok:
+                            _val = float(_sh) - float(_prev_sh)
+                    _sa_map[_d] = _val
+                    if not pd.isna(_sh):
+                        _prev_d = _d
+                        _prev_sh = float(_sh)
+                df['shares_added'] = [_sa_map.get(str(d)[:10]) for d in df['date']]
 
             # [2026-07-30] 换手率（与 woody 网页对齐，彻底修正此前用成交额错算）
             #   成交量(份) = trade_volume(手) × 100，份额(份) = shares(万) × 10000

@@ -2784,14 +2784,56 @@ class DailyUpdater(BaseApp):
             self.logger.error(f"❌ [份额] 直采异常: {e}")
             return
 
-        # 落库：unified_fund_history(date, fund_code, shares) —— UPSERT，只写 shares 列
+        # 落库（[2026-12-22] 改造）：
+        #   原实现逐行 `save_unified_history(shares=...)` 只写 shares 一列 → shares_added 恒空、
+        #   看板「新增」整列为 0/空。改为按基金汇总后调用 share 模块的 `save_rows`：
+        #   shares/shares_added 一并算好落库（相邻 A 股交易日求差，前值缺失留 NULL）。
+        try:
+            saver = S.ShareDirectFetcher(db=getattr(self.db, 'db_path', None) or S.DB_PATH)
+        except Exception:
+            saver = None
+
         ok = 0
-        for code, date_iso, shares, src in rows:
+        if saver is not None:
+            by_code = {}
+            for code, date_iso, shares, src in rows:
+                by_code.setdefault(str(code), []).append((date_iso, shares, src))
+            for code, items in by_code.items():
+                try:
+                    n, _nf = saver.save_rows(code, [(d, sh) for d, sh, _s in items],
+                                             (items[0][2] or 'exchange_direct'))
+                    ok += n
+                except Exception as e:
+                    # 单只失败退回逐行只写 shares（不因新增逻辑拖垮份额落库）
+                    self.logger.error(f"   ❌ [份额] 入库 {code} 失败（退回逐行）: {e}")
+                    for d, sh, _s in items:
+                        try:
+                            self.db.save_unified_history(date_str=d, fund_code=code, shares=sh)
+                            ok += 1
+                        except Exception as e2:
+                            self.logger.error(f"      ❌ [份额] 入库 {code} {d} 失败: {e2}")
+        else:
+            for code, date_iso, shares, src in rows:
+                try:
+                    self.db.save_unified_history(date_str=date_iso, fund_code=code, shares=shares)
+                    ok += 1
+                except Exception as e:
+                    self.logger.error(f"   ❌ [份额] 入库 {code} {date_iso} 失败: {e}")
+
+        # 全库口径维护：非交易日孤儿份额行并入上一交易日 + 按相邻交易日重算 shares_added
+        try:
+            from arbcore.utils.shares_maintenance import repair_shares
+            conn_m = self.db._get_conn()
             try:
-                self.db.save_unified_history(date_str=date_iso, fund_code=code, shares=shares)
-                ok += 1
-            except Exception as e:
-                self.logger.error(f"   ❌ [份额] 入库 {code} {date_iso} 失败: {e}")
+                _rep = repair_shares(conn_m)
+            finally:
+                conn_m.close()
+            if _rep.get('merged') or _rep.get('updated'):
+                self.logger.info(
+                    f"🧹 [份额] 维护完成: 非交易日孤儿行并入 {_rep.get('merged', 0)} 行"
+                    f"（{_rep.get('dates') or '无'}）；shares_added 重算更新 {_rep.get('updated', 0)} 行")
+        except Exception as e:
+            self.logger.warning(f"⚠️ [份额] 维护(重算 shares_added)失败: {e}")
 
         self.logger.info(f"✅ [份额] 直采完成: 入库 {ok} 行 / 抓取 {len(rows)} 行，失败 {len(failed)} 条")
         if failed[:5]:
@@ -2819,21 +2861,47 @@ class DailyUpdater(BaseApp):
 
     @staticmethod
     def _import_share_fetcher():
-        """复用 ETFarb 的份额直采模块（单一真源，避免两份代码漂移）。
+        """份额直采模块导入（[2026-12-22] 优先用 lofarb 内置副本，不再依赖同机 ETFarb）。
 
-        候选路径（按序探测，存在的才注入 sys.path）：
-          · `ARB/ETFarb/src/core`  —— 现行布局（ETFarb 已迁入 src/，2026-10-07 起）
-          · `ARB/ETFarb/core`      —— 2026-10 前的旧布局，兼容保留
-          · ARM `/home/ubuntu/etfarb/src/core`、`/home/ubuntu/etfarb/core`
-        亦可用环境变量 ETFARB_CORE 直接指定。
-        找到即 import `share_direct_fetcher`（含 `collect()`）。
+        背景：12-22 服务器日志 `❌ [份额] 直采模块导入失败: No module named
+        'share_direct_fetcher'` —— 服务器只部署了 lofarb、没部署 etfarb，原 5 层上溯到
+        /data 的候选路径全部落空，导致当日份额 0 入库、看板「份额/新增/换手率」三列全空。
+
+        解析顺序（按序尝试，命中即用）：
+          ① `ETFARB_CORE` 环境变量（显式覆盖，保留）；
+          ② lofarb 内置副本 `arbcore/fetchers/share_direct_fetcher.py`（[2026-12-22] 新增，默认主路径）；
+          ③ 原 ETFarb 候选路径（`<ARB>/ETFarb/{src/,}core` 等，保留兼容）；
+          ④ 已安装的 `arbcore.fetchers.share_direct_fetcher` 包导入（兜底）。
         """
         _here = os.path.dirname(os.path.abspath(__file__))
         # 标准 clone 布局：ETFarb 与 LOFarb 同级（均在 ARB/ 下）
         # _here = <ARB>/LOFarb/src/ArbDashboard/backend/scheduler ⇒ 上溯 5 层 = <ARB>
         _arb = os.path.normpath(os.path.join(_here, "..", "..", "..", "..", ".."))
+        # 项目根：<repo>/ArbDashboard/backend/scheduler ⇒ 上溯 3 层 = <repo>
+        _repo = os.path.normpath(os.path.join(_here, "..", "..", ".."))
+        _local = os.path.join(_repo, "arbcore", "fetchers", "share_direct_fetcher.py")
+
+        # ① 显式环境变量覆盖
+        _env_core = os.environ.get("ETFARB_CORE", "")
+        if _env_core and os.path.isdir(_env_core):
+            if _env_core not in sys.path:
+                sys.path.insert(0, _env_core)
+            try:
+                import share_direct_fetcher as S
+                return S
+            except ImportError:
+                pass
+
+        # ② lofarb 内置副本（默认主路径，服务器只部署 lofarb 也能跑）
+        if os.path.exists(_local):
+            try:
+                from arbcore.fetchers import share_direct_fetcher as S
+                return S
+            except Exception as e:
+                raise ImportError(f"内置份额模块导入失败: {e}（文件: {_local}）") from e
+
+        # ③ 原 ETFarb 候选路径（兼容旧部署）
         candidates = [
-            os.environ.get("ETFARB_CORE", ""),
             os.path.join(_arb, "ETFarb", "src", "core"),   # [AI-2026-10-07] 现行布局
             os.path.join(_arb, "ETFarb", "core"),          # 旧布局兼容
             # [2026-12-19] 本机实际布局：etfarb 与 lofarb 同在 MCGA/lof/ 下（小写）
@@ -2849,9 +2917,8 @@ class DailyUpdater(BaseApp):
         try:
             import share_direct_fetcher as S
         except ImportError as e:
-            # [AI-2026-10-07] 报出已尝试路径，避免下次再盲找
             raise ImportError(
-                f"{e}（已尝试候选路径: {candidates}；可用环境变量 ETFARB_CORE 指定）"
+                f"{e}（内置副本缺失: {_local}；已尝试候选路径: {candidates}；可用环境变量 ETFARB_CORE 指定）"
             ) from e
         return S
 

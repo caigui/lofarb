@@ -410,3 +410,28 @@ def get_next_trading_day(d: date = None) -> date:
     while not is_trading_day('A_SHARE', d):
         d = d + timedelta(days=1)
     return d
+
+
+def are_adjacent_trading_days(d1: str, d2: str) -> bool:
+    """[2026-12-22] 两个 'YYYY-MM-DD' 日期是否为「相邻 A 股交易日」（d2 紧挨 d1 的下一个交易日）。
+
+    用途：份额「新增(shares_added)」必须基于相邻交易日求差 —— 中间隔了一个交易日没采到
+    就不能拿更早的值硬减（会造出跨多日的假新增）。原先各处用「自然日差 <= 4」近似，
+    遇国庆/春节长假（>4 天）会把合法相邻交易日判成不连续，遇跨周末（3 天）又会把
+    隔了一个交易日的两行误判成相邻。统一改为交易日历判据。
+    日历异常时退回「自然日差 <= 4」近似。
+    """
+    try:
+        a = date.fromisoformat(str(d1)[:10])
+        b = date.fromisoformat(str(d2)[:10])
+        if b <= a:
+            return False
+        # 两端都必须是交易日（防止「周五 → 周六」这类非交易日落点被判成相邻）
+        if not is_trading_day('A_SHARE', a) or not is_trading_day('A_SHARE', b):
+            return False
+        return get_next_trading_day(a) == b
+    except Exception:
+        try:
+            return (date.fromisoformat(str(d2)[:10]) - date.fromisoformat(str(d1)[:10])).days <= 4
+        except Exception:
+            return False
