@@ -3,6 +3,7 @@
   "_rules": [
     "weight 为百分数（0-100），单只基金 components 权重和须约等于 100；写入时由 provider 归一化校验。",
     "position 为小数仓位（与 unified_fund_list.pos_ratio 同口径），仅作本地估值参考，不回写 DB。",
+    "fit.effective_position 为解方程得到的有效仓位（= fit.position × fit.beta_sum）；存在时本地估值优先用它作为 position（2026-04-22/04-28 博主口径：采用解方程仓位估值，低于季报）。",
     "symbol 沿用 Woody 口径：^XXX-EU/-JP/-HK 为区域时段变体，取实时价时折叠到基础代码，取基准价时按完整 symbol 精确匹配。",
     "basket_date 记录权重来源日，用于陈旧告警；超过 max_stale_days 天只告警不阻断。"
   ],
@@ -184,6 +185,7 @@
         "baseline_rmse_pct": 1.573,
         "baseline_mae_pct": 1.106,
         "beta_sum": 0.9851,
+        "effective_position": 0.926,
         "candidates": [
           "USO",
           "BNO",

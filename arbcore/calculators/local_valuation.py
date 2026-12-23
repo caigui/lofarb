@@ -14,12 +14,46 @@
 """
 
 import logging
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from .unified_valuation import basket_valuation
 from .valuation_data_engine import resolve_base_symbol
 
 logger = logging.getLogger(__name__)
+
+
+def _dividends_between(conn, symbols, base_date: str, until_date: str) -> float:
+    """基准日之后、当前之前成分 ETF 的现金分红合计（用于把「除权价」还原为含息总回报）。
+
+    [2026-12-23 博主口径] 2026-03-22「降龙十八掌」/ 2026-12-18~23 分红除权笔记：
+      美股 ETF 分红除权日 A 股时段的美股 EARLY/盘前按除权后价交易，直接用现价/基准价
+      会算出「假溢价」；净值涨跌口径应为 (P(d)+D)/P(prev)-1，即把分红加回现价。
+      分红表 etf_dividends 由 db_manager 建表，字段注释同口径（真实行情价绝不改写）。
+      基准日当天已除权的（ex_date == base_date）其收盘价已是除权价，不再加回；
+      只加回 base_date < ex_date <= until_date 的部分。表不存在/为空时返回 0（不改结果）。
+    """
+    try:
+        rows = conn.execute(
+            "SELECT symbol, ex_date, amount FROM etf_dividends "
+            "WHERE symbol IN (%s) AND ex_date > ? AND ex_date <= ?"
+            % ','.join('?' for _ in symbols),
+            (*symbols, base_date, until_date),
+        ).fetchall()
+    except Exception:
+        return 0.0
+    # 同一个组件同时查 full/base 两个 symbol（^XXX-EU → XXX），同一次除权只算一次：按 ex_date 去重取最大
+    by_ex = {}
+    for _sym, exd, amt in rows:
+        try:
+            v = float(amt or 0)
+        except (TypeError, ValueError):
+            continue
+        if v <= 0:
+            continue
+        k = str(exd)[:10]
+        by_ex[k] = max(by_ex.get(k, 0.0), v)
+    return sum(by_ex.values())
 
 
 def resolve_fx_now(code: str, category: str, daily_snapshot: Dict[str, Any],
@@ -135,14 +169,17 @@ def compute_local_valuation(
     weight_rows: List[Dict[str, Any]],
     lof_ask1: Optional[float] = None,
     eur_codes=(),
+    today: Optional[str] = None,
 ) -> Dict[str, Any]:
     """计算本地估值与本地溢价。
 
     返回 {'local_val','local_premium','reason','base_date','components'}；
     local_val 为 None 时 local_premium 恒 None，reason 说明原因（供日志/前端 title）。
+    position 由调用方传「有效仓位」（解方程仓位，见 LocalFactorProvider.get_effective_position）。
+    today 默认系统当天，用于圈定基准日之后的成分分红除权区间（可测试注入）。
     """
     out = {'local_val': None, 'local_premium': None, 'reason': '',
-           'base_date': nav_date, 'components': []}
+           'base_date': nav_date, 'components': [], 'position_used': None}
     if not weight_rows:
         out['reason'] = '无本地权重（未纳入首批或未执行 sync_local_basket_weights.py --apply）'
         return out
@@ -175,6 +212,8 @@ def compute_local_valuation(
         return out
     base_date, base_nav, fx_base = resolved
     out['base_date'] = base_date
+    out['position_used'] = pos
+    until_date = str(today or date.today().isoformat())[:10]
 
     components: List[Dict[str, Any]] = []
     missing: List[str] = []
@@ -203,8 +242,13 @@ def compute_local_valuation(
         if c_price <= 0:
             missing.append(f'{full_sym}(无实时活价)')
             continue
-        components.append({'symbol': full_sym, 'current_price': c_price,
-                           'base_price': b_price, 'weight': weight})
+        # [2026-12-23 博主口径] 基准日之后成分 ETF 分红除权 → 加回每股分红，避免除权价造成假溢价。
+        # 与百分比无关（分子分母同币种），仅当 etf_dividends 有记录时生效，空表结果不变。
+        div = _dividends_between(conn, sorted({full_sym, base_sym}), base_date, until_date)
+        c_adj = c_price + div
+        components.append({'symbol': full_sym, 'current_price': c_adj,
+                           'base_price': b_price, 'weight': weight,
+                           'raw_price': c_price, 'dividend': div})
     out['components'] = components
     if missing:
         out['reason'] = '组件缺价: ' + ', '.join(missing)

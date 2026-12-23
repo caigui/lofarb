@@ -3507,11 +3507,21 @@ class FundService:
                         _lfx = resolve_fx_now(code, category, _daily_snapshot,
                                               EUR_FUND_CODES, _FUNDS_WITH_SPOT_RATE)
                         _lwr = _local_provider.get_components(conn, code)
+                        # [2026-12-23 博主口径] 估值仓位用「解方程得到的有效仓位」
+                        # （fit.position × fit.beta_sum，如 501018: 0.94×0.9851=0.9260），
+                        # 没有 fit 块（其余 31 只）仍用季报 pos_ratio，回退时不改老口径。
+                        _lpos = None
+                        try:
+                            _lpos = _local_provider.get_effective_position(code)
+                        except Exception:
+                            _lpos = None
+                        if not _lpos or _lpos <= 0:
+                            _lpos = fund.get('pos_ratio')
                         _lr = compute_local_valuation(
                             conn, code,
                             nav=metrics.get('nav'),
                             nav_date=str(metrics.get('nav_date') or '')[:10],
-                            position=fund.get('pos_ratio'),
+                            position=_lpos,
                             category=category,
                             quotes_dict=quotes_dict,
                             fx_now=_lfx,

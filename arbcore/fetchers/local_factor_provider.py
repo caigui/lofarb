@@ -187,6 +187,31 @@ class LocalFactorProvider(FactorProvider):
             return []
         return [{'symbol': r[0], 'weight': float(r[1])} for r in rows if r[1] is not None]
 
+    def get_effective_position(self, code: str) -> Optional[float]:
+        """解方程得到的「有效仓位」= fit.position × fit.beta_sum（没有 fit 块返回 None）。
+
+        [2026-12-23 博主口径] 2026-04-22/04-28：把仓位也作为未知数一起解方程，
+        估值时采用解方程结果而不是季报仓位（501018：0.94 × 0.9851 = 0.9260 < 季报 0.94）。
+        权重已归一化到 100，乘上该有效仓位后各成分暴露 = 拟合暴露 β_i·position。
+        """
+        f = self.fund_config(code)
+        if not f:
+            return None
+        fit = f.get('fit') or {}
+        if not isinstance(fit, dict):
+            return None
+        try:
+            eff = fit.get('effective_position')
+            if eff is not None and float(eff) > 0:
+                return float(eff)
+            p = float(fit.get('position') or 0)
+            b = float(fit.get('beta_sum') or 0)
+        except (TypeError, ValueError):
+            return None
+        if p > 0 and b > 0:
+            return round(p * b, 6)
+        return None
+
     def build_api_data(self, sync_date: str) -> Dict[str, Any]:
         """产出 WoodyAPIService.process() 兼容结构（灰度期不入库老表，仅备切换用）。"""
         out: Dict[str, Any] = {}
