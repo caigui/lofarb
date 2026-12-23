@@ -2288,11 +2288,35 @@ class FundService:
             # 逐基金、逐成分调用 get_realtime_quote 触发新浪 15s 节流+挂死。预取结果按归一化 symbol
             # 写入 quotes_dict，估值循环直接复用缓存，不再触发任何新浪请求。
             quotes_dict = {}
+            # [2026-12-23] 本地估值 provider 提前载入（原先在预取之后 2352 行才加载），
+            #   以便把 local_basket_weights 的组件符号并入实时价预取清单——
+            #   501018 拟合后的组件含 BNO/CRUD.L/BRNT.L/1699.T 等不在老篮子/YAML 清单里的符号，
+            #   不预取就会在估值循环里逐个触发「漏网补刷」。导入失败降级为空集，绝不影响老逻辑。
+            _local_provider = None
+            _local_codes: Set[str] = set()
+            try:
+                from arbcore.fetchers.local_factor_provider import LocalFactorProvider
+                _local_provider = LocalFactorProvider()
+                _local_codes = set(_local_provider.covered_codes())
+            except Exception as _e_lp:
+                logger.warning(f"[本地估值] provider 载入失败，两列降级为 '-' : {_e_lp}")
             _prefetch_symbols = list(codes)
             for _comps in basket_symbols_by_fund.values():
                 for _s in _comps:
                     if _s and _s not in _prefetch_symbols:
                         _prefetch_symbols.append(_s)
+            # 本地权重组件（独立表 local_basket_weights，最新一日）
+            if _local_provider is not None and _local_codes:
+                try:
+                    for _lc in _local_codes:
+                        if category and _lc not in codes:
+                            continue
+                        for _lw in (_local_provider.get_components(conn, _lc) or []):
+                            _s = _lw.get('symbol') if isinstance(_lw, dict) else None
+                            if _s and _s not in _prefetch_symbols:
+                                _prefetch_symbols.append(_s)
+                except Exception as _e_lps:
+                    logger.debug(f"[本地估值] 组件并入预取失败: {_e_lps}")
             # [2026-12-21] 补齐 YAML 篮子符号：只有 32 只基金在 fund_basket_weights 有行，
             #   其余基金（161128→VGT、513290→IBB、513400→DIA、162415→XLY、160140→VNQ、
             #   160416→IXC、162719→IEO、159502/161127→XBI、501225→PSI/SMH/SOXX…）的
@@ -2349,14 +2373,7 @@ class FundService:
             # [2026-12-22 灰度] 本地估值链路：读独立表 local_basket_weights 的权重，只算首批覆盖基金。
             # 只读、不写库、不发网络请求；与 Woody 老链路并行，供前端「本地估值/本地溢价」两列核对。
             # 导入失败/表不存在时降级为空集，绝不影响主看板老逻辑。
-            _local_provider = None
-            _local_codes: Set[str] = set()
-            try:
-                from arbcore.fetchers.local_factor_provider import LocalFactorProvider
-                _local_provider = LocalFactorProvider()
-                _local_codes = set(_local_provider.covered_codes())
-            except Exception as _e_lp:
-                logger.warning(f"[本地估值] provider 载入失败，两列降级为 '-' : {_e_lp}")
+            # [2026-12-23] _local_provider/_local_codes 已在预取段之前载入（供组件并入预取），此处不再重复加载。
             # [AI-2026-10-06] 非交易日检测（60s 缓存）：节假日/周末汇率中间价未公布，整体跳过实时估值
             trading_day = _is_trading_day(conn)
             # [AI-2026-10-08] 北京日期（供涨跌幅「昨收」判据）：显式固定 +08:00，

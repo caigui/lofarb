@@ -7,7 +7,7 @@
     "basket_date 记录权重来源日，用于陈旧告警；超过 max_stale_days 天只告警不阻断。"
   ],
   "version": 1,
-  "source": "arb_master.db fund_basket_weights 最新一日快照（首批照抄老口径，便于逐列核对）",
+  "source": "arb_master.db fund_basket_weights 最新一日快照（首批 8 + 第二批 5 + 第三批 19 = 全部 32 只有篮子权重基金；照抄老口径，便于逐列核对）",
   "effective_date": "2026-12-22",
   "max_stale_days": 10,
   "funds": [
@@ -19,20 +19,32 @@
       "related_index": "GLD",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "GLD", "weight": 55.87},
-        {"symbol": "^GLD-EU", "weight": 44.13}
+        {
+          "symbol": "GLD",
+          "weight": 55.87
+        },
+        {
+          "symbol": "^GLD-EU",
+          "weight": 44.13
+        }
       ]
     },
     {
       "code": "160723",
       "name": "嘉实原油",
       "category": "黄金原油",
-      "position": 0.90,
+      "position": 0.9,
       "related_index": "USO",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "USO", "weight": 56.61},
-        {"symbol": "^USO-EU", "weight": 43.39}
+        {
+          "symbol": "USO",
+          "weight": 56.61
+        },
+        {
+          "symbol": "^USO-EU",
+          "weight": 43.39
+        }
       ]
     },
     {
@@ -43,8 +55,14 @@
       "related_index": "GLD",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "GLD", "weight": 85.29},
-        {"symbol": "^GLD-EU", "weight": 14.71}
+        {
+          "symbol": "GLD",
+          "weight": 85.29
+        },
+        {
+          "symbol": "^GLD-EU",
+          "weight": 14.71
+        }
       ]
     },
     {
@@ -55,9 +73,18 @@
       "related_index": "USO",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "USO", "weight": 57.44},
-        {"symbol": "^USO-EU", "weight": 39.32},
-        {"symbol": "^USO-HK", "weight": 3.24}
+        {
+          "symbol": "USO",
+          "weight": 57.44
+        },
+        {
+          "symbol": "^USO-EU",
+          "weight": 39.32
+        },
+        {
+          "symbol": "^USO-HK",
+          "weight": 3.24
+        }
       ]
     },
     {
@@ -68,8 +95,14 @@
       "related_index": "XLE",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "XLE", "weight": 81.04},
-        {"symbol": "USO", "weight": 18.96}
+        {
+          "symbol": "XLE",
+          "weight": 81.04
+        },
+        {
+          "symbol": "USO",
+          "weight": 18.96
+        }
       ]
     },
     {
@@ -80,7 +113,10 @@
       "related_index": "GLD",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "GLD", "weight": 100.0}
+        {
+          "symbol": "GLD",
+          "weight": 100.0
+        }
       ]
     },
     {
@@ -91,9 +127,18 @@
       "related_index": "GLD",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "GLD", "weight": 84.48},
-        {"symbol": "^GLD-EU", "weight": 10.56},
-        {"symbol": "^GLD-JP", "weight": 4.96}
+        {
+          "symbol": "GLD",
+          "weight": 84.48
+        },
+        {
+          "symbol": "^GLD-EU",
+          "weight": 10.56
+        },
+        {
+          "symbol": "^GLD-JP",
+          "weight": 4.96
+        }
       ]
     },
     {
@@ -102,11 +147,5177 @@
       "category": "黄金原油",
       "position": 0.94,
       "related_index": "USO",
+      "basket_date": "2026-12-21",
+      "components": [
+        {
+          "symbol": "CRUD.L",
+          "weight": 29.78
+        },
+        {
+          "symbol": "BRNT.L",
+          "weight": 19.89
+        },
+        {
+          "symbol": "BNO",
+          "weight": 19.39
+        },
+        {
+          "symbol": "USO",
+          "weight": 16.23
+        },
+        {
+          "symbol": "1699.T",
+          "weight": 14.71
+        }
+      ],
+      "fit": {
+        "method": "nnls",
+        "fitted_at": "2026-12-23",
+        "window": [
+          "2025-12-24",
+          "2026-12-21"
+        ],
+        "n": 197,
+        "position": 0.94,
+        "rmse_pct": 0.254,
+        "mae_pct": 0.17,
+        "baseline_rmse_pct": 1.573,
+        "baseline_mae_pct": 1.106,
+        "beta_sum": 0.9851,
+        "candidates": [
+          "USO",
+          "BNO",
+          "DBO",
+          "CRUD.L",
+          "BRNT.L",
+          "1671.T",
+          "1699.T"
+        ],
+        "betas": {
+          "USO": 0.1573,
+          "BNO": 0.1879,
+          "DBO": 0.0,
+          "CRUD.L": 0.2887,
+          "BRNT.L": 0.1927,
+          "1671.T": 0.016,
+          "1699.T": 0.1425
+        }
+      }
+    },
+    {
+      "code": "160216",
+      "name": "国泰大宗商品",
+      "category": "黄金原油",
+      "position": 0.69,
+      "related_index": "GLD",
       "basket_date": "2026-12-17",
       "components": [
-        {"symbol": "USO", "weight": 44.33},
-        {"symbol": "^USO-EU", "weight": 40.48},
-        {"symbol": "^USO-JP", "weight": 15.19}
+        {
+          "symbol": "IAU",
+          "weight": 23.25
+        },
+        {
+          "symbol": "GLD",
+          "weight": 15.44
+        },
+        {
+          "symbol": "DBB",
+          "weight": 14.77
+        },
+        {
+          "symbol": "UGL",
+          "weight": 14.46
+        },
+        {
+          "symbol": "DBA",
+          "weight": 7.79
+        },
+        {
+          "symbol": "XOP",
+          "weight": 7.25
+        },
+        {
+          "symbol": "ZSL",
+          "weight": 5.92
+        },
+        {
+          "symbol": "TMF",
+          "weight": 4.65
+        },
+        {
+          "symbol": "SCO",
+          "weight": 3.39
+        },
+        {
+          "symbol": "OIH",
+          "weight": 3.07
+        }
+      ]
+    },
+    {
+      "code": "160644",
+      "name": "港美互联网",
+      "category": "QDII欧美",
+      "position": 0.91,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "MU",
+          "weight": 13.61
+        },
+        {
+          "symbol": "SNDK",
+          "weight": 13.48
+        },
+        {
+          "symbol": "01888",
+          "weight": 13.3
+        },
+        {
+          "symbol": "00992",
+          "weight": 11.96
+        },
+        {
+          "symbol": "00148",
+          "weight": 11.41
+        },
+        {
+          "symbol": "03690",
+          "weight": 9.25
+        },
+        {
+          "symbol": "09988",
+          "weight": 8.79
+        },
+        {
+          "symbol": "NVDA",
+          "weight": 7.28
+        },
+        {
+          "symbol": "TSM",
+          "weight": 6.41
+        },
+        {
+          "symbol": "AMD",
+          "weight": 4.52
+        }
+      ]
+    },
+    {
+      "code": "161815",
+      "name": "银华抗通胀",
+      "category": "黄金原油",
+      "position": 0.89,
+      "related_index": "GLD",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "COMT",
+          "weight": 23.09
+        },
+        {
+          "symbol": "PDBA",
+          "weight": 13.83
+        },
+        {
+          "symbol": "SGOL",
+          "weight": 13.1
+        },
+        {
+          "symbol": "CRUD.L",
+          "weight": 10.54
+        },
+        {
+          "symbol": "PDBC",
+          "weight": 10.16
+        },
+        {
+          "symbol": "BRNT.L",
+          "weight": 8.26
+        },
+        {
+          "symbol": "AAAU",
+          "weight": 6.8
+        },
+        {
+          "symbol": "IAU",
+          "weight": 6.07
+        },
+        {
+          "symbol": "BCD",
+          "weight": 5.4
+        },
+        {
+          "symbol": "GLD",
+          "weight": 2.74
+        }
+      ]
+    },
+    {
+      "code": "501225",
+      "name": "顺丰半导体芯片",
+      "category": "QDII欧美",
+      "position": 0.93,
+      "related_index": "SOXX",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "PSI",
+          "weight": 19.51
+        },
+        {
+          "symbol": "SOXX",
+          "weight": 18.97
+        },
+        {
+          "symbol": "SMH",
+          "weight": 18.95
+        },
+        {
+          "symbol": "SOXQ",
+          "weight": 18.88
+        },
+        {
+          "symbol": "SZ159995",
+          "weight": 8.29
+        },
+        {
+          "symbol": "SH512760",
+          "weight": 8.23
+        },
+        {
+          "symbol": "SZ159560",
+          "weight": 5.32
+        },
+        {
+          "symbol": "2644.T",
+          "weight": 1.85
+        }
+      ]
+    },
+    {
+      "code": "501312",
+      "name": "海外科技",
+      "category": "QDII欧美",
+      "position": 0.91,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "ARKK",
+          "weight": 23.82
+        },
+        {
+          "symbol": "ARKG",
+          "weight": 21.82
+        },
+        {
+          "symbol": "ARKQ",
+          "weight": 13.08
+        },
+        {
+          "symbol": "AIQ",
+          "weight": 8.15
+        },
+        {
+          "symbol": "BOTZ",
+          "weight": 6.51
+        },
+        {
+          "symbol": "ARKX",
+          "weight": 6.44
+        },
+        {
+          "symbol": "XLK",
+          "weight": 6.02
+        },
+        {
+          "symbol": "SMH",
+          "weight": 5.66
+        },
+        {
+          "symbol": "SOXX",
+          "weight": 4.29
+        },
+        {
+          "symbol": "QQQ",
+          "weight": 4.21
+        }
+      ]
+    },
+    {
+      "code": "159509",
+      "name": "纳指科技ETF景顺",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "AAPL",
+          "weight": 16.46
+        },
+        {
+          "symbol": "MSFT",
+          "weight": 12.95
+        },
+        {
+          "symbol": "NVDA",
+          "weight": 8.95
+        },
+        {
+          "symbol": "META",
+          "weight": 8.12
+        },
+        {
+          "symbol": "AVGO",
+          "weight": 7.12
+        },
+        {
+          "symbol": "GOOGL",
+          "weight": 6.47
+        },
+        {
+          "symbol": "GOOG",
+          "weight": 6.0
+        },
+        {
+          "symbol": "MU",
+          "weight": 4.8
+        },
+        {
+          "symbol": "AMD",
+          "weight": 4.0
+        },
+        {
+          "symbol": "PLTR",
+          "weight": 2.26
+        },
+        {
+          "symbol": "PANW",
+          "weight": 1.93
+        },
+        {
+          "symbol": "INTC",
+          "weight": 1.53
+        },
+        {
+          "symbol": "TXN",
+          "weight": 1.35
+        },
+        {
+          "symbol": "CRWD",
+          "weight": 1.33
+        },
+        {
+          "symbol": "AMAT",
+          "weight": 1.29
+        },
+        {
+          "symbol": "LRCX",
+          "weight": 1.24
+        },
+        {
+          "symbol": "SHOP",
+          "weight": 1.13
+        },
+        {
+          "symbol": "KLAC",
+          "weight": 0.99
+        },
+        {
+          "symbol": "QCOM",
+          "weight": 0.89
+        },
+        {
+          "symbol": "ADI",
+          "weight": 0.84
+        },
+        {
+          "symbol": "APP",
+          "weight": 0.79
+        },
+        {
+          "symbol": "MRVL",
+          "weight": 0.73
+        },
+        {
+          "symbol": "FTNT",
+          "weight": 0.68
+        },
+        {
+          "symbol": "WDC",
+          "weight": 0.61
+        },
+        {
+          "symbol": "STX",
+          "weight": 0.6
+        },
+        {
+          "symbol": "SNDK",
+          "weight": 0.58
+        },
+        {
+          "symbol": "MPWR",
+          "weight": 0.49
+        },
+        {
+          "symbol": "SNPS",
+          "weight": 0.48
+        },
+        {
+          "symbol": "ASML",
+          "weight": 0.47
+        },
+        {
+          "symbol": "CDNS",
+          "weight": 0.43
+        },
+        {
+          "symbol": "ADBE",
+          "weight": 0.43
+        },
+        {
+          "symbol": "ARM",
+          "weight": 0.42
+        },
+        {
+          "symbol": "INTU",
+          "weight": 0.38
+        },
+        {
+          "symbol": "NXPI",
+          "weight": 0.36
+        },
+        {
+          "symbol": "DASH",
+          "weight": 0.35
+        },
+        {
+          "symbol": "DDOG",
+          "weight": 0.33
+        },
+        {
+          "symbol": "ROP",
+          "weight": 0.31
+        },
+        {
+          "symbol": "PDD",
+          "weight": 0.31
+        },
+        {
+          "symbol": "ADSK",
+          "weight": 0.23
+        },
+        {
+          "symbol": "ALAB",
+          "weight": 0.22
+        },
+        {
+          "symbol": "TRI",
+          "weight": 0.21
+        },
+        {
+          "symbol": "MCHP",
+          "weight": 0.19
+        },
+        {
+          "symbol": "WDAY",
+          "weight": 0.17
+        },
+        {
+          "symbol": "TER",
+          "weight": 0.17
+        },
+        {
+          "symbol": "NBIS",
+          "weight": 0.13
+        },
+        {
+          "symbol": "CRWV",
+          "weight": 0.12
+        },
+        {
+          "symbol": "MSTR",
+          "weight": 0.11
+        }
+      ]
+    },
+    {
+      "code": "159529",
+      "name": "标普消费ETF景顺",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "AMZN",
+          "weight": 13.46
+        },
+        {
+          "symbol": "TSLA",
+          "weight": 13.42
+        },
+        {
+          "symbol": "WMT",
+          "weight": 7.75
+        },
+        {
+          "symbol": "COST",
+          "weight": 6.41
+        },
+        {
+          "symbol": "PG",
+          "weight": 5.83
+        },
+        {
+          "symbol": "KO",
+          "weight": 5.25
+        },
+        {
+          "symbol": "HD",
+          "weight": 4.85
+        },
+        {
+          "symbol": "PM",
+          "weight": 4.02
+        },
+        {
+          "symbol": "MCD",
+          "weight": 2.94
+        },
+        {
+          "symbol": "PEP",
+          "weight": 2.73
+        },
+        {
+          "symbol": "TJX",
+          "weight": 2.29
+        },
+        {
+          "symbol": "LOW",
+          "weight": 1.82
+        },
+        {
+          "symbol": "MO",
+          "weight": 1.81
+        },
+        {
+          "symbol": "SBUX",
+          "weight": 1.64
+        },
+        {
+          "symbol": "BKNG",
+          "weight": 1.62
+        },
+        {
+          "symbol": "MAR",
+          "weight": 1.25
+        },
+        {
+          "symbol": "MDLZ",
+          "weight": 1.16
+        },
+        {
+          "symbol": "ABNB",
+          "weight": 1.15
+        },
+        {
+          "symbol": "RCL",
+          "weight": 1.13
+        },
+        {
+          "symbol": "TGT",
+          "weight": 1.11
+        },
+        {
+          "symbol": "HLT",
+          "weight": 1.11
+        },
+        {
+          "symbol": "CL",
+          "weight": 1.09
+        },
+        {
+          "symbol": "GM",
+          "weight": 1.04
+        },
+        {
+          "symbol": "ORLY",
+          "weight": 1.0
+        },
+        {
+          "symbol": "ROST",
+          "weight": 0.94
+        },
+        {
+          "symbol": "MNST",
+          "weight": 0.93
+        },
+        {
+          "symbol": "KMB",
+          "weight": 0.92
+        },
+        {
+          "symbol": "DASH",
+          "weight": 0.88
+        },
+        {
+          "symbol": "CVNA",
+          "weight": 0.81
+        },
+        {
+          "symbol": "GRMN",
+          "weight": 0.72
+        },
+        {
+          "symbol": "YUM",
+          "weight": 0.7
+        },
+        {
+          "symbol": "KDP",
+          "weight": 0.66
+        },
+        {
+          "symbol": "CMG",
+          "weight": 0.65
+        },
+        {
+          "symbol": "F",
+          "weight": 0.65
+        },
+        {
+          "symbol": "EBAY",
+          "weight": 0.59
+        },
+        {
+          "symbol": "NKE",
+          "weight": 0.58
+        },
+        {
+          "symbol": "KR",
+          "weight": 0.57
+        },
+        {
+          "symbol": "CCL",
+          "weight": 0.53
+        },
+        {
+          "symbol": "SYY",
+          "weight": 0.52
+        },
+        {
+          "symbol": "DHI",
+          "weight": 0.49
+        },
+        {
+          "symbol": "DG",
+          "weight": 0.43
+        },
+        {
+          "symbol": "ADM",
+          "weight": 0.42
+        },
+        {
+          "symbol": "CASY",
+          "weight": 0.39
+        },
+        {
+          "symbol": "TPR",
+          "weight": 0.38
+        },
+        {
+          "symbol": "EXPE",
+          "weight": 0.36
+        },
+        {
+          "symbol": "HSY",
+          "weight": 0.35
+        },
+        {
+          "symbol": "PHM",
+          "weight": 0.3
+        },
+        {
+          "symbol": "WSM",
+          "weight": 0.29
+        }
+      ]
+    },
+    {
+      "code": "159567",
+      "name": "港股创新药ETF银华",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "06160",
+          "weight": 10.12
+        },
+        {
+          "symbol": "01177",
+          "weight": 10.1
+        },
+        {
+          "symbol": "01801",
+          "weight": 9.87
+        },
+        {
+          "symbol": "01093",
+          "weight": 9.86
+        },
+        {
+          "symbol": "09926",
+          "weight": 9.3
+        },
+        {
+          "symbol": "03692",
+          "weight": 8.08
+        },
+        {
+          "symbol": "06990",
+          "weight": 6.19
+        },
+        {
+          "symbol": "01530",
+          "weight": 4.75
+        },
+        {
+          "symbol": "09688",
+          "weight": 4.0
+        },
+        {
+          "symbol": "02162",
+          "weight": 3.03
+        },
+        {
+          "symbol": "00013",
+          "weight": 2.14
+        },
+        {
+          "symbol": "00867",
+          "weight": 2.13
+        },
+        {
+          "symbol": "09995",
+          "weight": 2.08
+        },
+        {
+          "symbol": "09969",
+          "weight": 2.02
+        },
+        {
+          "symbol": "06855",
+          "weight": 1.62
+        },
+        {
+          "symbol": "02096",
+          "weight": 1.58
+        },
+        {
+          "symbol": "03933",
+          "weight": 1.38
+        },
+        {
+          "symbol": "01276",
+          "weight": 1.33
+        },
+        {
+          "symbol": "02142",
+          "weight": 1.3
+        },
+        {
+          "symbol": "02196",
+          "weight": 1.27
+        },
+        {
+          "symbol": "02696",
+          "weight": 1.16
+        },
+        {
+          "symbol": "01952",
+          "weight": 1.0
+        },
+        {
+          "symbol": "00512",
+          "weight": 0.94
+        },
+        {
+          "symbol": "02186",
+          "weight": 0.63
+        },
+        {
+          "symbol": "02171",
+          "weight": 0.62
+        },
+        {
+          "symbol": "01513",
+          "weight": 0.56
+        },
+        {
+          "symbol": "03696",
+          "weight": 0.52
+        },
+        {
+          "symbol": "01877",
+          "weight": 0.47
+        },
+        {
+          "symbol": "02157",
+          "weight": 0.44
+        },
+        {
+          "symbol": "06185",
+          "weight": 0.36
+        },
+        {
+          "symbol": "02595",
+          "weight": 0.32
+        },
+        {
+          "symbol": "09606",
+          "weight": 0.32
+        },
+        {
+          "symbol": "02637",
+          "weight": 0.24
+        },
+        {
+          "symbol": "09887",
+          "weight": 0.16
+        },
+        {
+          "symbol": "02575",
+          "weight": 0.08
+        },
+        {
+          "symbol": "02617",
+          "weight": 0.02
+        }
+      ]
+    },
+    {
+      "code": "159570",
+      "name": "港股通创新药ETF汇添富",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "01177",
+          "weight": 10.11
+        },
+        {
+          "symbol": "06160",
+          "weight": 10.11
+        },
+        {
+          "symbol": "01801",
+          "weight": 9.88
+        },
+        {
+          "symbol": "01093",
+          "weight": 9.87
+        },
+        {
+          "symbol": "09926",
+          "weight": 9.31
+        },
+        {
+          "symbol": "03692",
+          "weight": 8.09
+        },
+        {
+          "symbol": "06990",
+          "weight": 6.16
+        },
+        {
+          "symbol": "01530",
+          "weight": 4.76
+        },
+        {
+          "symbol": "09688",
+          "weight": 4.0
+        },
+        {
+          "symbol": "02162",
+          "weight": 3.03
+        },
+        {
+          "symbol": "00013",
+          "weight": 2.14
+        },
+        {
+          "symbol": "00867",
+          "weight": 2.13
+        },
+        {
+          "symbol": "09995",
+          "weight": 2.09
+        },
+        {
+          "symbol": "09969",
+          "weight": 2.03
+        },
+        {
+          "symbol": "06855",
+          "weight": 1.62
+        },
+        {
+          "symbol": "02096",
+          "weight": 1.59
+        },
+        {
+          "symbol": "03933",
+          "weight": 1.39
+        },
+        {
+          "symbol": "01276",
+          "weight": 1.33
+        },
+        {
+          "symbol": "02142",
+          "weight": 1.3
+        },
+        {
+          "symbol": "02196",
+          "weight": 1.27
+        },
+        {
+          "symbol": "02696",
+          "weight": 1.16
+        },
+        {
+          "symbol": "01952",
+          "weight": 1.0
+        },
+        {
+          "symbol": "00512",
+          "weight": 0.94
+        },
+        {
+          "symbol": "02186",
+          "weight": 0.64
+        },
+        {
+          "symbol": "02171",
+          "weight": 0.62
+        },
+        {
+          "symbol": "01513",
+          "weight": 0.56
+        },
+        {
+          "symbol": "03696",
+          "weight": 0.52
+        },
+        {
+          "symbol": "01877",
+          "weight": 0.47
+        },
+        {
+          "symbol": "02157",
+          "weight": 0.44
+        },
+        {
+          "symbol": "06185",
+          "weight": 0.36
+        },
+        {
+          "symbol": "02595",
+          "weight": 0.32
+        },
+        {
+          "symbol": "09606",
+          "weight": 0.31
+        },
+        {
+          "symbol": "02637",
+          "weight": 0.24
+        },
+        {
+          "symbol": "09887",
+          "weight": 0.16
+        },
+        {
+          "symbol": "02575",
+          "weight": 0.08
+        }
+      ]
+    },
+    {
+      "code": "159577",
+      "name": "美国50ETF汇添富",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "AAPL",
+          "weight": 12.96
+        },
+        {
+          "symbol": "MSFT",
+          "weight": 8.08
+        },
+        {
+          "symbol": "NVDA",
+          "weight": 7.66
+        },
+        {
+          "symbol": "AMZN",
+          "weight": 6.58
+        },
+        {
+          "symbol": "AVGO",
+          "weight": 4.48
+        },
+        {
+          "symbol": "META",
+          "weight": 4.21
+        },
+        {
+          "symbol": "GOOGL",
+          "weight": 4.2
+        },
+        {
+          "symbol": "GOOG",
+          "weight": 3.38
+        },
+        {
+          "symbol": "LLY",
+          "weight": 3.18
+        },
+        {
+          "symbol": "TSLA",
+          "weight": 2.78
+        },
+        {
+          "symbol": "MU",
+          "weight": 2.3
+        },
+        {
+          "symbol": "BRK.B",
+          "weight": 2.14
+        },
+        {
+          "symbol": "JPM",
+          "weight": 2.09
+        },
+        {
+          "symbol": "V",
+          "weight": 2.0
+        },
+        {
+          "symbol": "AMD",
+          "weight": 1.96
+        },
+        {
+          "symbol": "JNJ",
+          "weight": 1.7
+        },
+        {
+          "symbol": "XOM",
+          "weight": 1.62
+        },
+        {
+          "symbol": "MA",
+          "weight": 1.54
+        },
+        {
+          "symbol": "COST",
+          "weight": 1.45
+        },
+        {
+          "symbol": "WMT",
+          "weight": 1.43
+        },
+        {
+          "symbol": "ABBV",
+          "weight": 1.36
+        },
+        {
+          "symbol": "CSCO",
+          "weight": 1.26
+        },
+        {
+          "symbol": "PANW",
+          "weight": 1.09
+        },
+        {
+          "symbol": "PG",
+          "weight": 1.07
+        },
+        {
+          "symbol": "PLTR",
+          "weight": 1.05
+        },
+        {
+          "symbol": "KO",
+          "weight": 0.98
+        },
+        {
+          "symbol": "HD",
+          "weight": 0.94
+        },
+        {
+          "symbol": "CVX",
+          "weight": 0.92
+        },
+        {
+          "symbol": "GE",
+          "weight": 0.92
+        },
+        {
+          "symbol": "MRK",
+          "weight": 0.9
+        },
+        {
+          "symbol": "UNH",
+          "weight": 0.81
+        },
+        {
+          "symbol": "CAT",
+          "weight": 0.78
+        },
+        {
+          "symbol": "BAC",
+          "weight": 0.77
+        },
+        {
+          "symbol": "PM",
+          "weight": 0.76
+        },
+        {
+          "symbol": "GS",
+          "weight": 0.76
+        },
+        {
+          "symbol": "RTX",
+          "weight": 0.75
+        },
+        {
+          "symbol": "GEV",
+          "weight": 0.73
+        },
+        {
+          "symbol": "AMAT",
+          "weight": 0.73
+        },
+        {
+          "symbol": "LIN",
+          "weight": 0.7
+        },
+        {
+          "symbol": "NFLX",
+          "weight": 0.68
+        },
+        {
+          "symbol": "CRWD",
+          "weight": 0.67
+        },
+        {
+          "symbol": "AMGN",
+          "weight": 0.67
+        },
+        {
+          "symbol": "TMO",
+          "weight": 0.67
+        },
+        {
+          "symbol": "INTC",
+          "weight": 0.67
+        },
+        {
+          "symbol": "TXN",
+          "weight": 0.65
+        },
+        {
+          "symbol": "IBM",
+          "weight": 0.64
+        },
+        {
+          "symbol": "LRCX",
+          "weight": 0.62
+        },
+        {
+          "symbol": "WFC",
+          "weight": 0.6
+        },
+        {
+          "symbol": "MS",
+          "weight": 0.54
+        },
+        {
+          "symbol": "ORCL",
+          "weight": 0.54
+        }
+      ]
+    },
+    {
+      "code": "159605",
+      "name": "中概互联ETF广发",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 14.95
+        },
+        {
+          "symbol": "09988",
+          "weight": 14.37
+        },
+        {
+          "symbol": "PDD",
+          "weight": 12.04
+        },
+        {
+          "symbol": "01810",
+          "weight": 9.23
+        },
+        {
+          "symbol": "03690",
+          "weight": 8.86
+        },
+        {
+          "symbol": "09999",
+          "weight": 8.64
+        },
+        {
+          "symbol": "09618",
+          "weight": 6.88
+        },
+        {
+          "symbol": "09961",
+          "weight": 5.77
+        },
+        {
+          "symbol": "09888",
+          "weight": 3.54
+        },
+        {
+          "symbol": "02423",
+          "weight": 2.64
+        },
+        {
+          "symbol": "01024",
+          "weight": 1.68
+        },
+        {
+          "symbol": "YMM",
+          "weight": 1.38
+        },
+        {
+          "symbol": "TME",
+          "weight": 1.35
+        },
+        {
+          "symbol": "06618",
+          "weight": 1.22
+        },
+        {
+          "symbol": "BZ",
+          "weight": 1.16
+        },
+        {
+          "symbol": "TAL",
+          "weight": 0.85
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.74
+        },
+        {
+          "symbol": "VIPS",
+          "weight": 0.68
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.52
+        },
+        {
+          "symbol": "JOYY",
+          "weight": 0.49
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.47
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.38
+        },
+        {
+          "symbol": "00136",
+          "weight": 0.36
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.33
+        },
+        {
+          "symbol": "01357",
+          "weight": 0.32
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.31
+        },
+        {
+          "symbol": "06060",
+          "weight": 0.28
+        },
+        {
+          "symbol": "00772",
+          "weight": 0.27
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.21
+        },
+        {
+          "symbol": "01833",
+          "weight": 0.13
+        }
+      ]
+    },
+    {
+      "code": "159607",
+      "name": "中概互联网ETF嘉实",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 14.96
+        },
+        {
+          "symbol": "09988",
+          "weight": 14.38
+        },
+        {
+          "symbol": "PDD",
+          "weight": 12.0
+        },
+        {
+          "symbol": "01810",
+          "weight": 9.23
+        },
+        {
+          "symbol": "03690",
+          "weight": 8.85
+        },
+        {
+          "symbol": "09999",
+          "weight": 8.65
+        },
+        {
+          "symbol": "09618",
+          "weight": 6.88
+        },
+        {
+          "symbol": "09961",
+          "weight": 5.79
+        },
+        {
+          "symbol": "09888",
+          "weight": 3.54
+        },
+        {
+          "symbol": "02423",
+          "weight": 2.64
+        },
+        {
+          "symbol": "01024",
+          "weight": 1.68
+        },
+        {
+          "symbol": "YMM",
+          "weight": 1.37
+        },
+        {
+          "symbol": "TME",
+          "weight": 1.34
+        },
+        {
+          "symbol": "06618",
+          "weight": 1.22
+        },
+        {
+          "symbol": "BZ",
+          "weight": 1.16
+        },
+        {
+          "symbol": "TAL",
+          "weight": 0.86
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.75
+        },
+        {
+          "symbol": "VIPS",
+          "weight": 0.68
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.52
+        },
+        {
+          "symbol": "JOYY",
+          "weight": 0.49
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.47
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.38
+        },
+        {
+          "symbol": "00136",
+          "weight": 0.36
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.33
+        },
+        {
+          "symbol": "01357",
+          "weight": 0.32
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.31
+        },
+        {
+          "symbol": "06060",
+          "weight": 0.28
+        },
+        {
+          "symbol": "00772",
+          "weight": 0.27
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.21
+        },
+        {
+          "symbol": "01833",
+          "weight": 0.13
+        }
+      ]
+    },
+    {
+      "code": "159615",
+      "name": "恒生生物科技ETF南方",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "06160",
+          "weight": 10.11
+        },
+        {
+          "symbol": "02269",
+          "weight": 10.03
+        },
+        {
+          "symbol": "01801",
+          "weight": 9.78
+        },
+        {
+          "symbol": "02359",
+          "weight": 9.53
+        },
+        {
+          "symbol": "01093",
+          "weight": 6.72
+        },
+        {
+          "symbol": "01177",
+          "weight": 6.29
+        },
+        {
+          "symbol": "09926",
+          "weight": 6.09
+        },
+        {
+          "symbol": "03692",
+          "weight": 5.5
+        },
+        {
+          "symbol": "01548",
+          "weight": 5.05
+        },
+        {
+          "symbol": "06990",
+          "weight": 3.61
+        },
+        {
+          "symbol": "02268",
+          "weight": 3.32
+        },
+        {
+          "symbol": "01530",
+          "weight": 2.81
+        },
+        {
+          "symbol": "09688",
+          "weight": 2.45
+        },
+        {
+          "symbol": "06618",
+          "weight": 2.03
+        },
+        {
+          "symbol": "03696",
+          "weight": 1.91
+        },
+        {
+          "symbol": "02228",
+          "weight": 1.82
+        },
+        {
+          "symbol": "09969",
+          "weight": 1.41
+        },
+        {
+          "symbol": "00867",
+          "weight": 1.26
+        },
+        {
+          "symbol": "01099",
+          "weight": 1.12
+        },
+        {
+          "symbol": "02096",
+          "weight": 0.95
+        },
+        {
+          "symbol": "06855",
+          "weight": 0.94
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.88
+        },
+        {
+          "symbol": "03320",
+          "weight": 0.86
+        },
+        {
+          "symbol": "01066",
+          "weight": 0.84
+        },
+        {
+          "symbol": "03933",
+          "weight": 0.81
+        },
+        {
+          "symbol": "02276",
+          "weight": 0.74
+        },
+        {
+          "symbol": "00512",
+          "weight": 0.67
+        }
+      ]
+    },
+    {
+      "code": "159751",
+      "name": "港股通科技ETF鹏华",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "03690",
+          "weight": 10.19
+        },
+        {
+          "symbol": "00700",
+          "weight": 10.01
+        },
+        {
+          "symbol": "01810",
+          "weight": 9.93
+        },
+        {
+          "symbol": "09988",
+          "weight": 9.65
+        },
+        {
+          "symbol": "09999",
+          "weight": 7.76
+        },
+        {
+          "symbol": "00981",
+          "weight": 7.31
+        },
+        {
+          "symbol": "01211",
+          "weight": 4.94
+        },
+        {
+          "symbol": "02269",
+          "weight": 4.68
+        },
+        {
+          "symbol": "01801",
+          "weight": 3.64
+        },
+        {
+          "symbol": "00992",
+          "weight": 3.32
+        },
+        {
+          "symbol": "09888",
+          "weight": 3.23
+        },
+        {
+          "symbol": "00175",
+          "weight": 2.14
+        },
+        {
+          "symbol": "09868",
+          "weight": 1.62
+        },
+        {
+          "symbol": "01024",
+          "weight": 1.55
+        },
+        {
+          "symbol": "09926",
+          "weight": 1.49
+        },
+        {
+          "symbol": "01347",
+          "weight": 1.4
+        },
+        {
+          "symbol": "02015",
+          "weight": 1.33
+        },
+        {
+          "symbol": "02382",
+          "weight": 1.21
+        },
+        {
+          "symbol": "01548",
+          "weight": 1.12
+        },
+        {
+          "symbol": "06618",
+          "weight": 1.11
+        },
+        {
+          "symbol": "00020",
+          "weight": 1.02
+        },
+        {
+          "symbol": "06869",
+          "weight": 0.9
+        },
+        {
+          "symbol": "03750",
+          "weight": 0.8
+        },
+        {
+          "symbol": "06990",
+          "weight": 0.79
+        },
+        {
+          "symbol": "01888",
+          "weight": 0.71
+        },
+        {
+          "symbol": "00268",
+          "weight": 0.69
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.67
+        },
+        {
+          "symbol": "01530",
+          "weight": 0.67
+        },
+        {
+          "symbol": "02018",
+          "weight": 0.66
+        },
+        {
+          "symbol": "00522",
+          "weight": 0.53
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.48
+        },
+        {
+          "symbol": "09863",
+          "weight": 0.45
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.42
+        },
+        {
+          "symbol": "03308",
+          "weight": 0.41
+        },
+        {
+          "symbol": "02228",
+          "weight": 0.41
+        },
+        {
+          "symbol": "01735",
+          "weight": 0.37
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.34
+        },
+        {
+          "symbol": "02333",
+          "weight": 0.32
+        },
+        {
+          "symbol": "02577",
+          "weight": 0.32
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.29
+        },
+        {
+          "symbol": "03896",
+          "weight": 0.24
+        },
+        {
+          "symbol": "03320",
+          "weight": 0.21
+        },
+        {
+          "symbol": "02476",
+          "weight": 0.21
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.19
+        },
+        {
+          "symbol": "09973",
+          "weight": 0.08
+        },
+        {
+          "symbol": "09903",
+          "weight": 0.06
+        },
+        {
+          "symbol": "06082",
+          "weight": 0.05
+        },
+        {
+          "symbol": "03696",
+          "weight": 0.05
+        },
+        {
+          "symbol": "03317",
+          "weight": 0.02
+        }
+      ]
+    },
+    {
+      "code": "159792",
+      "name": "港股通互联网ETF富国",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 15.03
+        },
+        {
+          "symbol": "09988",
+          "weight": 14.48
+        },
+        {
+          "symbol": "01810",
+          "weight": 11.25
+        },
+        {
+          "symbol": "03690",
+          "weight": 10.86
+        },
+        {
+          "symbol": "09999",
+          "weight": 8.26
+        },
+        {
+          "symbol": "09888",
+          "weight": 7.81
+        },
+        {
+          "symbol": "02423",
+          "weight": 6.67
+        },
+        {
+          "symbol": "01024",
+          "weight": 4.3
+        },
+        {
+          "symbol": "06618",
+          "weight": 3.11
+        },
+        {
+          "symbol": "00020",
+          "weight": 2.83
+        },
+        {
+          "symbol": "00268",
+          "weight": 1.93
+        },
+        {
+          "symbol": "09626",
+          "weight": 1.88
+        },
+        {
+          "symbol": "03888",
+          "weight": 1.33
+        },
+        {
+          "symbol": "00241",
+          "weight": 1.18
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.95
+        },
+        {
+          "symbol": "00136",
+          "weight": 0.89
+        },
+        {
+          "symbol": "01357",
+          "weight": 0.83
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.8
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.8
+        },
+        {
+          "symbol": "06060",
+          "weight": 0.7
+        },
+        {
+          "symbol": "00772",
+          "weight": 0.68
+        },
+        {
+          "symbol": "03896",
+          "weight": 0.68
+        },
+        {
+          "symbol": "01860",
+          "weight": 0.6
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.54
+        },
+        {
+          "symbol": "06682",
+          "weight": 0.48
+        },
+        {
+          "symbol": "09911",
+          "weight": 0.38
+        },
+        {
+          "symbol": "01833",
+          "weight": 0.34
+        },
+        {
+          "symbol": "01060",
+          "weight": 0.3
+        },
+        {
+          "symbol": "02858",
+          "weight": 0.11
+        },
+        {
+          "symbol": "02643",
+          "weight": 0.01
+        }
+      ]
+    },
+    {
+      "code": "164824",
+      "name": "工银印度",
+      "category": "QDII欧美",
+      "position": 0.89,
+      "related_index": "INDA",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "INDA",
+          "weight": 58.86
+        },
+        {
+          "symbol": "^INDA-EU",
+          "weight": 35.41
+        },
+        {
+          "symbol": "^INDA-JP",
+          "weight": 4.76
+        },
+        {
+          "symbol": "^INDA-HK",
+          "weight": 0.97
+        }
+      ]
+    },
+    {
+      "code": "513050",
+      "name": "中概互联网ETF易方达",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 30.1
+        },
+        {
+          "symbol": "09988",
+          "weight": 24.61
+        },
+        {
+          "symbol": "PDD",
+          "weight": 8.71
+        },
+        {
+          "symbol": "01810",
+          "weight": 6.69
+        },
+        {
+          "symbol": "03690",
+          "weight": 6.41
+        },
+        {
+          "symbol": "09999",
+          "weight": 4.94
+        },
+        {
+          "symbol": "09618",
+          "weight": 3.93
+        },
+        {
+          "symbol": "09961",
+          "weight": 3.29
+        },
+        {
+          "symbol": "09888",
+          "weight": 2.02
+        },
+        {
+          "symbol": "02423",
+          "weight": 1.5
+        },
+        {
+          "symbol": "01024",
+          "weight": 0.96
+        },
+        {
+          "symbol": "YMM",
+          "weight": 0.79
+        },
+        {
+          "symbol": "TME",
+          "weight": 0.77
+        },
+        {
+          "symbol": "06618",
+          "weight": 0.69
+        },
+        {
+          "symbol": "BZ",
+          "weight": 0.66
+        },
+        {
+          "symbol": "TAL",
+          "weight": 0.49
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.43
+        },
+        {
+          "symbol": "VIPS",
+          "weight": 0.38
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.3
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.27
+        },
+        {
+          "symbol": "JOYY",
+          "weight": 0.26
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.22
+        },
+        {
+          "symbol": "00136",
+          "weight": 0.2
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.19
+        },
+        {
+          "symbol": "01357",
+          "weight": 0.18
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.18
+        },
+        {
+          "symbol": "06060",
+          "weight": 0.16
+        },
+        {
+          "symbol": "ATHM",
+          "weight": 0.16
+        },
+        {
+          "symbol": "00772",
+          "weight": 0.16
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01833",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01060",
+          "weight": 0.07
+        },
+        {
+          "symbol": "WB",
+          "weight": 0.06
+        }
+      ]
+    },
+    {
+      "code": "513090",
+      "name": "香港证券ETF易方达",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "06030",
+          "weight": 14.81
+        },
+        {
+          "symbol": "00388",
+          "weight": 14.23
+        },
+        {
+          "symbol": "02611",
+          "weight": 11.27
+        },
+        {
+          "symbol": "03908",
+          "weight": 10.01
+        },
+        {
+          "symbol": "06881",
+          "weight": 8.52
+        },
+        {
+          "symbol": "06886",
+          "weight": 8.45
+        },
+        {
+          "symbol": "01776",
+          "weight": 8.26
+        },
+        {
+          "symbol": "01788",
+          "weight": 4.58
+        },
+        {
+          "symbol": "06066",
+          "weight": 4.4
+        },
+        {
+          "symbol": "01359",
+          "weight": 3.49
+        },
+        {
+          "symbol": "06099",
+          "weight": 3.11
+        },
+        {
+          "symbol": "03958",
+          "weight": 2.74
+        },
+        {
+          "symbol": "06806",
+          "weight": 1.95
+        },
+        {
+          "symbol": "00165",
+          "weight": 1.63
+        },
+        {
+          "symbol": "01375",
+          "weight": 0.83
+        },
+        {
+          "symbol": "01456",
+          "weight": 0.73
+        }
+      ]
+    },
+    {
+      "code": "513220",
+      "name": "中概互联ETF招商",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 15.01
+        },
+        {
+          "symbol": "09988",
+          "weight": 14.43
+        },
+        {
+          "symbol": "PDD",
+          "weight": 11.77
+        },
+        {
+          "symbol": "01810",
+          "weight": 9.03
+        },
+        {
+          "symbol": "03690",
+          "weight": 8.66
+        },
+        {
+          "symbol": "09999",
+          "weight": 6.68
+        },
+        {
+          "symbol": "SZ300059",
+          "weight": 5.43
+        },
+        {
+          "symbol": "09618",
+          "weight": 5.31
+        },
+        {
+          "symbol": "09961",
+          "weight": 4.44
+        },
+        {
+          "symbol": "09888",
+          "weight": 2.73
+        },
+        {
+          "symbol": "02423",
+          "weight": 2.03
+        },
+        {
+          "symbol": "SZ002602",
+          "weight": 1.53
+        },
+        {
+          "symbol": "SZ300033",
+          "weight": 1.4
+        },
+        {
+          "symbol": "01024",
+          "weight": 1.3
+        },
+        {
+          "symbol": "YMM",
+          "weight": 1.06
+        },
+        {
+          "symbol": "TME",
+          "weight": 1.04
+        },
+        {
+          "symbol": "06618",
+          "weight": 0.94
+        },
+        {
+          "symbol": "BZ",
+          "weight": 0.89
+        },
+        {
+          "symbol": "SZ300418",
+          "weight": 0.72
+        },
+        {
+          "symbol": "SH601360",
+          "weight": 0.67
+        },
+        {
+          "symbol": "TAL",
+          "weight": 0.66
+        },
+        {
+          "symbol": "SZ002517",
+          "weight": 0.61
+        },
+        {
+          "symbol": "SZ002558",
+          "weight": 0.6
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.57
+        },
+        {
+          "symbol": "SZ002555",
+          "weight": 0.53
+        },
+        {
+          "symbol": "VIPS",
+          "weight": 0.52
+        },
+        {
+          "symbol": "SZ300413",
+          "weight": 0.42
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.41
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.36
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.24
+        }
+      ]
+    },
+    {
+      "code": "513230",
+      "name": "港股通消费ETF华夏",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "09987",
+          "weight": 11.23
+        },
+        {
+          "symbol": "02020",
+          "weight": 9.01
+        },
+        {
+          "symbol": "09992",
+          "weight": 8.78
+        },
+        {
+          "symbol": "09633",
+          "weight": 8.01
+        },
+        {
+          "symbol": "02319",
+          "weight": 5.62
+        },
+        {
+          "symbol": "00288",
+          "weight": 4.72
+        },
+        {
+          "symbol": "06690",
+          "weight": 4.13
+        },
+        {
+          "symbol": "00300",
+          "weight": 3.78
+        },
+        {
+          "symbol": "02313",
+          "weight": 3.16
+        },
+        {
+          "symbol": "00291",
+          "weight": 3.13
+        },
+        {
+          "symbol": "02331",
+          "weight": 2.78
+        },
+        {
+          "symbol": "00322",
+          "weight": 2.44
+        },
+        {
+          "symbol": "00168",
+          "weight": 2.34
+        },
+        {
+          "symbol": "01070",
+          "weight": 1.88
+        },
+        {
+          "symbol": "01929",
+          "weight": 1.85
+        },
+        {
+          "symbol": "06862",
+          "weight": 1.84
+        },
+        {
+          "symbol": "03998",
+          "weight": 1.74
+        },
+        {
+          "symbol": "01910",
+          "weight": 1.58
+        },
+        {
+          "symbol": "01364",
+          "weight": 1.39
+        },
+        {
+          "symbol": "06186",
+          "weight": 1.38
+        },
+        {
+          "symbol": "06181",
+          "weight": 1.24
+        },
+        {
+          "symbol": "01044",
+          "weight": 1.23
+        },
+        {
+          "symbol": "06969",
+          "weight": 1.13
+        },
+        {
+          "symbol": "01440",
+          "weight": 1.06
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.97
+        },
+        {
+          "symbol": "00151",
+          "weight": 0.89
+        },
+        {
+          "symbol": "00220",
+          "weight": 0.88
+        },
+        {
+          "symbol": "01876",
+          "weight": 0.86
+        },
+        {
+          "symbol": "00551",
+          "weight": 0.83
+        },
+        {
+          "symbol": "02367",
+          "weight": 0.8
+        },
+        {
+          "symbol": "00142",
+          "weight": 0.79
+        },
+        {
+          "symbol": "09896",
+          "weight": 0.76
+        },
+        {
+          "symbol": "01579",
+          "weight": 0.75
+        },
+        {
+          "symbol": "02097",
+          "weight": 0.73
+        },
+        {
+          "symbol": "01318",
+          "weight": 0.66
+        },
+        {
+          "symbol": "02276",
+          "weight": 0.61
+        },
+        {
+          "symbol": "09858",
+          "weight": 0.56
+        },
+        {
+          "symbol": "02698",
+          "weight": 0.44
+        },
+        {
+          "symbol": "06055",
+          "weight": 0.43
+        },
+        {
+          "symbol": "09985",
+          "weight": 0.42
+        },
+        {
+          "symbol": "06979",
+          "weight": 0.41
+        },
+        {
+          "symbol": "00546",
+          "weight": 0.39
+        },
+        {
+          "symbol": "00325",
+          "weight": 0.38
+        },
+        {
+          "symbol": "02232",
+          "weight": 0.38
+        },
+        {
+          "symbol": "00590",
+          "weight": 0.36
+        },
+        {
+          "symbol": "02460",
+          "weight": 0.29
+        },
+        {
+          "symbol": "01768",
+          "weight": 0.21
+        },
+        {
+          "symbol": "06110",
+          "weight": 0.21
+        },
+        {
+          "symbol": "02580",
+          "weight": 0.16
+        },
+        {
+          "symbol": "06600",
+          "weight": 0.04
+        }
+      ]
+    },
+    {
+      "code": "513360",
+      "name": "教育ETF博时",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "TAL",
+          "weight": 15.32
+        },
+        {
+          "symbol": "09901",
+          "weight": 14.45
+        },
+        {
+          "symbol": "SZ002607",
+          "weight": 6.26
+        },
+        {
+          "symbol": "09880",
+          "weight": 5.89
+        },
+        {
+          "symbol": "SZ001339",
+          "weight": 5.26
+        },
+        {
+          "symbol": "SZ002841",
+          "weight": 5.26
+        },
+        {
+          "symbol": "SZ002230",
+          "weight": 4.79
+        },
+        {
+          "symbol": "SZ002261",
+          "weight": 3.98
+        },
+        {
+          "symbol": "SZ300192",
+          "weight": 3.83
+        },
+        {
+          "symbol": "SZ300440",
+          "weight": 3.77
+        },
+        {
+          "symbol": "SZ300688",
+          "weight": 3.3
+        },
+        {
+          "symbol": "SZ300248",
+          "weight": 2.56
+        },
+        {
+          "symbol": "SZ002955",
+          "weight": 2.42
+        },
+        {
+          "symbol": "SZ002093",
+          "weight": 2.41
+        },
+        {
+          "symbol": "SZ300050",
+          "weight": 2.09
+        },
+        {
+          "symbol": "SZ000812",
+          "weight": 2.04
+        },
+        {
+          "symbol": "SZ300559",
+          "weight": 2.03
+        },
+        {
+          "symbol": "SZ000526",
+          "weight": 2.02
+        },
+        {
+          "symbol": "SH600880",
+          "weight": 1.92
+        },
+        {
+          "symbol": "SZ002599",
+          "weight": 1.55
+        },
+        {
+          "symbol": "00667",
+          "weight": 1.42
+        },
+        {
+          "symbol": "SZ300235",
+          "weight": 1.39
+        },
+        {
+          "symbol": "00777",
+          "weight": 1.3
+        },
+        {
+          "symbol": "SZ002659",
+          "weight": 1.28
+        },
+        {
+          "symbol": "SZ300492",
+          "weight": 1.21
+        },
+        {
+          "symbol": "SZ003005",
+          "weight": 0.97
+        },
+        {
+          "symbol": "00839",
+          "weight": 0.86
+        },
+        {
+          "symbol": "01773",
+          "weight": 0.3
+        },
+        {
+          "symbol": "02687",
+          "weight": 0.12
+        }
+      ]
+    },
+    {
+      "code": "513750",
+      "name": "港股通非银ETF广发",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "00388",
+          "weight": 14.63
+        },
+        {
+          "symbol": "02318",
+          "weight": 14.59
+        },
+        {
+          "symbol": "01299",
+          "weight": 14.07
+        },
+        {
+          "symbol": "02628",
+          "weight": 8.56
+        },
+        {
+          "symbol": "02601",
+          "weight": 6.15
+        },
+        {
+          "symbol": "02328",
+          "weight": 6.0
+        },
+        {
+          "symbol": "01339",
+          "weight": 5.68
+        },
+        {
+          "symbol": "01336",
+          "weight": 5.35
+        },
+        {
+          "symbol": "00966",
+          "weight": 3.53
+        },
+        {
+          "symbol": "06030",
+          "weight": 2.59
+        },
+        {
+          "symbol": "02611",
+          "weight": 1.97
+        },
+        {
+          "symbol": "03908",
+          "weight": 1.75
+        },
+        {
+          "symbol": "06060",
+          "weight": 1.58
+        },
+        {
+          "symbol": "06881",
+          "weight": 1.49
+        },
+        {
+          "symbol": "06963",
+          "weight": 1.37
+        },
+        {
+          "symbol": "06886",
+          "weight": 1.16
+        },
+        {
+          "symbol": "01776",
+          "weight": 1.09
+        },
+        {
+          "symbol": "00290",
+          "weight": 1.0
+        },
+        {
+          "symbol": "03360",
+          "weight": 0.69
+        },
+        {
+          "symbol": "01788",
+          "weight": 0.53
+        },
+        {
+          "symbol": "06066",
+          "weight": 0.51
+        },
+        {
+          "symbol": "01359",
+          "weight": 0.49
+        },
+        {
+          "symbol": "02799",
+          "weight": 0.46
+        },
+        {
+          "symbol": "00697",
+          "weight": 0.4
+        },
+        {
+          "symbol": "00376",
+          "weight": 0.4
+        },
+        {
+          "symbol": "06099",
+          "weight": 0.36
+        },
+        {
+          "symbol": "03958",
+          "weight": 0.31
+        },
+        {
+          "symbol": "01828",
+          "weight": 0.26
+        },
+        {
+          "symbol": "00165",
+          "weight": 0.23
+        },
+        {
+          "symbol": "06806",
+          "weight": 0.22
+        },
+        {
+          "symbol": "06069",
+          "weight": 0.14
+        },
+        {
+          "symbol": "06178",
+          "weight": 0.13
+        },
+        {
+          "symbol": "01375",
+          "weight": 0.09
+        },
+        {
+          "symbol": "01456",
+          "weight": 0.08
+        },
+        {
+          "symbol": "02858",
+          "weight": 0.07
+        },
+        {
+          "symbol": "02691",
+          "weight": 0.03
+        },
+        {
+          "symbol": "03678",
+          "weight": 0.03
+        }
+      ]
+    },
+    {
+      "code": "513850",
+      "name": "美国50ETF易方达",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-16",
+      "components": [
+        {
+          "symbol": "AAPL",
+          "weight": 13.06
+        },
+        {
+          "symbol": "MSFT",
+          "weight": 8.08
+        },
+        {
+          "symbol": "NVDA",
+          "weight": 7.72
+        },
+        {
+          "symbol": "AMZN",
+          "weight": 6.64
+        },
+        {
+          "symbol": "AVGO",
+          "weight": 4.55
+        },
+        {
+          "symbol": "GOOGL",
+          "weight": 4.28
+        },
+        {
+          "symbol": "META",
+          "weight": 4.13
+        },
+        {
+          "symbol": "GOOG",
+          "weight": 3.42
+        },
+        {
+          "symbol": "LLY",
+          "weight": 2.89
+        },
+        {
+          "symbol": "TSLA",
+          "weight": 2.85
+        },
+        {
+          "symbol": "MU",
+          "weight": 2.44
+        },
+        {
+          "symbol": "BRK.B",
+          "weight": 2.18
+        },
+        {
+          "symbol": "JPM",
+          "weight": 2.16
+        },
+        {
+          "symbol": "V",
+          "weight": 2.0
+        },
+        {
+          "symbol": "AMD",
+          "weight": 1.98
+        },
+        {
+          "symbol": "XOM",
+          "weight": 1.66
+        },
+        {
+          "symbol": "JNJ",
+          "weight": 1.65
+        },
+        {
+          "symbol": "WMT",
+          "weight": 1.4
+        },
+        {
+          "symbol": "MA",
+          "weight": 1.4
+        },
+        {
+          "symbol": "ABBV",
+          "weight": 1.36
+        },
+        {
+          "symbol": "COST",
+          "weight": 1.32
+        },
+        {
+          "symbol": "CSCO",
+          "weight": 1.31
+        },
+        {
+          "symbol": "PG",
+          "weight": 1.13
+        },
+        {
+          "symbol": "PLTR",
+          "weight": 1.11
+        },
+        {
+          "symbol": "CVX",
+          "weight": 1.01
+        },
+        {
+          "symbol": "PANW",
+          "weight": 0.99
+        },
+        {
+          "symbol": "GE",
+          "weight": 0.97
+        },
+        {
+          "symbol": "KO",
+          "weight": 0.97
+        },
+        {
+          "symbol": "MRK",
+          "weight": 0.93
+        },
+        {
+          "symbol": "UNH",
+          "weight": 0.88
+        },
+        {
+          "symbol": "HD",
+          "weight": 0.86
+        },
+        {
+          "symbol": "BAC",
+          "weight": 0.78
+        },
+        {
+          "symbol": "PM",
+          "weight": 0.77
+        },
+        {
+          "symbol": "RTX",
+          "weight": 0.77
+        },
+        {
+          "symbol": "TXN",
+          "weight": 0.71
+        },
+        {
+          "symbol": "CAT",
+          "weight": 0.71
+        },
+        {
+          "symbol": "IBM",
+          "weight": 0.7
+        },
+        {
+          "symbol": "GS",
+          "weight": 0.69
+        },
+        {
+          "symbol": "INTC",
+          "weight": 0.68
+        },
+        {
+          "symbol": "NFLX",
+          "weight": 0.67
+        },
+        {
+          "symbol": "GEV",
+          "weight": 0.67
+        },
+        {
+          "symbol": "AMAT",
+          "weight": 0.66
+        },
+        {
+          "symbol": "LRCX",
+          "weight": 0.64
+        },
+        {
+          "symbol": "LIN",
+          "weight": 0.64
+        },
+        {
+          "symbol": "CRWD",
+          "weight": 0.61
+        },
+        {
+          "symbol": "WFC",
+          "weight": 0.61
+        },
+        {
+          "symbol": "AMGN",
+          "weight": 0.61
+        },
+        {
+          "symbol": "TMO",
+          "weight": 0.61
+        },
+        {
+          "symbol": "ORCL",
+          "weight": 0.54
+        },
+        {
+          "symbol": "MS",
+          "weight": 0.49
+        }
+      ]
+    },
+    {
+      "code": "513990",
+      "name": "港股通ETF招商",
+      "category": "QDII欧美",
+      "position": 1.0,
+      "related_index": "",
+      "basket_date": "2026-12-17",
+      "components": [
+        {
+          "symbol": "00700",
+          "weight": 9.68
+        },
+        {
+          "symbol": "00005",
+          "weight": 8.93
+        },
+        {
+          "symbol": "09988",
+          "weight": 7.27
+        },
+        {
+          "symbol": "00939",
+          "weight": 4.23
+        },
+        {
+          "symbol": "01299",
+          "weight": 3.19
+        },
+        {
+          "symbol": "01398",
+          "weight": 2.33
+        },
+        {
+          "symbol": "00941",
+          "weight": 2.15
+        },
+        {
+          "symbol": "03988",
+          "weight": 2.13
+        },
+        {
+          "symbol": "00388",
+          "weight": 1.97
+        },
+        {
+          "symbol": "01810",
+          "weight": 1.94
+        },
+        {
+          "symbol": "03690",
+          "weight": 1.87
+        },
+        {
+          "symbol": "00883",
+          "weight": 1.7
+        },
+        {
+          "symbol": "02318",
+          "weight": 1.64
+        },
+        {
+          "symbol": "09999",
+          "weight": 1.42
+        },
+        {
+          "symbol": "02888",
+          "weight": 1.4
+        },
+        {
+          "symbol": "00981",
+          "weight": 1.34
+        },
+        {
+          "symbol": "06160",
+          "weight": 1.2
+        },
+        {
+          "symbol": "01211",
+          "weight": 0.91
+        },
+        {
+          "symbol": "02269",
+          "weight": 0.86
+        },
+        {
+          "symbol": "00857",
+          "weight": 0.86
+        },
+        {
+          "symbol": "00669",
+          "weight": 0.84
+        },
+        {
+          "symbol": "00001",
+          "weight": 0.84
+        },
+        {
+          "symbol": "02388",
+          "weight": 0.8
+        },
+        {
+          "symbol": "02628",
+          "weight": 0.72
+        },
+        {
+          "symbol": "00002",
+          "weight": 0.68
+        },
+        {
+          "symbol": "01801",
+          "weight": 0.67
+        },
+        {
+          "symbol": "00016",
+          "weight": 0.67
+        },
+        {
+          "symbol": "02899",
+          "weight": 0.66
+        },
+        {
+          "symbol": "01288",
+          "weight": 0.63
+        },
+        {
+          "symbol": "09987",
+          "weight": 0.62
+        },
+        {
+          "symbol": "01088",
+          "weight": 0.62
+        },
+        {
+          "symbol": "03968",
+          "weight": 0.62
+        },
+        {
+          "symbol": "00992",
+          "weight": 0.61
+        },
+        {
+          "symbol": "09888",
+          "weight": 0.59
+        },
+        {
+          "symbol": "02328",
+          "weight": 0.51
+        },
+        {
+          "symbol": "02020",
+          "weight": 0.49
+        },
+        {
+          "symbol": "09992",
+          "weight": 0.48
+        },
+        {
+          "symbol": "00386",
+          "weight": 0.47
+        },
+        {
+          "symbol": "01113",
+          "weight": 0.45
+        },
+        {
+          "symbol": "02423",
+          "weight": 0.44
+        },
+        {
+          "symbol": "09633",
+          "weight": 0.43
+        },
+        {
+          "symbol": "01109",
+          "weight": 0.42
+        },
+        {
+          "symbol": "00006",
+          "weight": 0.41
+        },
+        {
+          "symbol": "00175",
+          "weight": 0.39
+        },
+        {
+          "symbol": "03328",
+          "weight": 0.38
+        },
+        {
+          "symbol": "02359",
+          "weight": 0.37
+        },
+        {
+          "symbol": "00003",
+          "weight": 0.35
+        },
+        {
+          "symbol": "00267",
+          "weight": 0.32
+        },
+        {
+          "symbol": "02601",
+          "weight": 0.32
+        },
+        {
+          "symbol": "02319",
+          "weight": 0.3
+        },
+        {
+          "symbol": "01177",
+          "weight": 0.3
+        },
+        {
+          "symbol": "09868",
+          "weight": 0.3
+        },
+        {
+          "symbol": "01378",
+          "weight": 0.3
+        },
+        {
+          "symbol": "01093",
+          "weight": 0.3
+        },
+        {
+          "symbol": "03692",
+          "weight": 0.29
+        },
+        {
+          "symbol": "01024",
+          "weight": 0.28
+        },
+        {
+          "symbol": "01519",
+          "weight": 0.28
+        },
+        {
+          "symbol": "09926",
+          "weight": 0.27
+        },
+        {
+          "symbol": "00728",
+          "weight": 0.27
+        },
+        {
+          "symbol": "00998",
+          "weight": 0.26
+        },
+        {
+          "symbol": "01997",
+          "weight": 0.26
+        },
+        {
+          "symbol": "01347",
+          "weight": 0.26
+        },
+        {
+          "symbol": "00288",
+          "weight": 0.26
+        },
+        {
+          "symbol": "00066",
+          "weight": 0.25
+        },
+        {
+          "symbol": "01308",
+          "weight": 0.25
+        },
+        {
+          "symbol": "02015",
+          "weight": 0.25
+        },
+        {
+          "symbol": "00027",
+          "weight": 0.24
+        },
+        {
+          "symbol": "01038",
+          "weight": 0.24
+        },
+        {
+          "symbol": "06690",
+          "weight": 0.22
+        },
+        {
+          "symbol": "02382",
+          "weight": 0.22
+        },
+        {
+          "symbol": "02057",
+          "weight": 0.22
+        },
+        {
+          "symbol": "00300",
+          "weight": 0.21
+        },
+        {
+          "symbol": "00762",
+          "weight": 0.21
+        },
+        {
+          "symbol": "06618",
+          "weight": 0.21
+        },
+        {
+          "symbol": "01548",
+          "weight": 0.21
+        },
+        {
+          "symbol": "09660",
+          "weight": 0.2
+        },
+        {
+          "symbol": "01919",
+          "weight": 0.2
+        },
+        {
+          "symbol": "03993",
+          "weight": 0.19
+        },
+        {
+          "symbol": "00020",
+          "weight": 0.19
+        },
+        {
+          "symbol": "06030",
+          "weight": 0.19
+        },
+        {
+          "symbol": "01658",
+          "weight": 0.19
+        },
+        {
+          "symbol": "00788",
+          "weight": 0.18
+        },
+        {
+          "symbol": "02338",
+          "weight": 0.18
+        },
+        {
+          "symbol": "00836",
+          "weight": 0.18
+        },
+        {
+          "symbol": "00083",
+          "weight": 0.18
+        },
+        {
+          "symbol": "02313",
+          "weight": 0.17
+        },
+        {
+          "symbol": "00019",
+          "weight": 0.17
+        },
+        {
+          "symbol": "01171",
+          "weight": 0.17
+        },
+        {
+          "symbol": "00291",
+          "weight": 0.17
+        },
+        {
+          "symbol": "01339",
+          "weight": 0.17
+        },
+        {
+          "symbol": "06869",
+          "weight": 0.17
+        },
+        {
+          "symbol": "06990",
+          "weight": 0.16
+        },
+        {
+          "symbol": "02099",
+          "weight": 0.16
+        },
+        {
+          "symbol": "01816",
+          "weight": 0.16
+        },
+        {
+          "symbol": "00688",
+          "weight": 0.16
+        },
+        {
+          "symbol": "01336",
+          "weight": 0.16
+        },
+        {
+          "symbol": "00135",
+          "weight": 0.15
+        },
+        {
+          "symbol": "02688",
+          "weight": 0.15
+        },
+        {
+          "symbol": "02331",
+          "weight": 0.15
+        },
+        {
+          "symbol": "02268",
+          "weight": 0.15
+        },
+        {
+          "symbol": "02611",
+          "weight": 0.14
+        },
+        {
+          "symbol": "03606",
+          "weight": 0.14
+        },
+        {
+          "symbol": "01208",
+          "weight": 0.14
+        },
+        {
+          "symbol": "03750",
+          "weight": 0.14
+        },
+        {
+          "symbol": "00004",
+          "weight": 0.13
+        },
+        {
+          "symbol": "00322",
+          "weight": 0.13
+        },
+        {
+          "symbol": "01888",
+          "weight": 0.13
+        },
+        {
+          "symbol": "00168",
+          "weight": 0.13
+        },
+        {
+          "symbol": "01818",
+          "weight": 0.13
+        },
+        {
+          "symbol": "00148",
+          "weight": 0.13
+        },
+        {
+          "symbol": "00268",
+          "weight": 0.13
+        },
+        {
+          "symbol": "03808",
+          "weight": 0.13
+        },
+        {
+          "symbol": "03908",
+          "weight": 0.13
+        },
+        {
+          "symbol": "09626",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01530",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01972",
+          "weight": 0.12
+        },
+        {
+          "symbol": "02018",
+          "weight": 0.12
+        },
+        {
+          "symbol": "00012",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01209",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01898",
+          "weight": 0.12
+        },
+        {
+          "symbol": "01766",
+          "weight": 0.11
+        },
+        {
+          "symbol": "09688",
+          "weight": 0.11
+        },
+        {
+          "symbol": "06881",
+          "weight": 0.11
+        },
+        {
+          "symbol": "03939",
+          "weight": 0.11
+        },
+        {
+          "symbol": "01928",
+          "weight": 0.1
+        },
+        {
+          "symbol": "02600",
+          "weight": 0.1
+        },
+        {
+          "symbol": "00966",
+          "weight": 0.1
+        },
+        {
+          "symbol": "00144",
+          "weight": 0.1
+        },
+        {
+          "symbol": "01070",
+          "weight": 0.1
+        },
+        {
+          "symbol": "00902",
+          "weight": 0.1
+        },
+        {
+          "symbol": "09880",
+          "weight": 0.1
+        },
+        {
+          "symbol": "01929",
+          "weight": 0.1
+        },
+        {
+          "symbol": "00270",
+          "weight": 0.1
+        },
+        {
+          "symbol": "06862",
+          "weight": 0.1
+        },
+        {
+          "symbol": "02259",
+          "weight": 0.1
+        },
+        {
+          "symbol": "03308",
+          "weight": 0.1
+        },
+        {
+          "symbol": "00358",
+          "weight": 0.1
+        },
+        {
+          "symbol": "03998",
+          "weight": 0.09
+        },
+        {
+          "symbol": "00522",
+          "weight": 0.09
+        },
+        {
+          "symbol": "03888",
+          "weight": 0.09
+        },
+        {
+          "symbol": "01988",
+          "weight": 0.09
+        },
+        {
+          "symbol": "00316",
+          "weight": 0.09
+        },
+        {
+          "symbol": "01910",
+          "weight": 0.09
+        },
+        {
+          "symbol": "00257",
+          "weight": 0.09
+        },
+        {
+          "symbol": "06886",
+          "weight": 0.08
+        },
+        {
+          "symbol": "00425",
+          "weight": 0.08
+        },
+        {
+          "symbol": "09863",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01099",
+          "weight": 0.08
+        },
+        {
+          "symbol": "03311",
+          "weight": 0.08
+        },
+        {
+          "symbol": "00008",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01138",
+          "weight": 0.08
+        },
+        {
+          "symbol": "02618",
+          "weight": 0.08
+        },
+        {
+          "symbol": "02162",
+          "weight": 0.08
+        },
+        {
+          "symbol": "00293",
+          "weight": 0.08
+        },
+        {
+          "symbol": "00241",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01776",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01787",
+          "weight": 0.08
+        },
+        {
+          "symbol": "01364",
+          "weight": 0.08
+        },
+        {
+          "symbol": "02228",
+          "weight": 0.07
+        },
+        {
+          "symbol": "06186",
+          "weight": 0.07
+        },
+        {
+          "symbol": "03668",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00285",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00189",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00290",
+          "weight": 0.07
+        },
+        {
+          "symbol": "02588",
+          "weight": 0.07
+        },
+        {
+          "symbol": "03618",
+          "weight": 0.07
+        },
+        {
+          "symbol": "03360",
+          "weight": 0.07
+        },
+        {
+          "symbol": "06181",
+          "weight": 0.07
+        },
+        {
+          "symbol": "01735",
+          "weight": 0.07
+        },
+        {
+          "symbol": "09969",
+          "weight": 0.07
+        },
+        {
+          "symbol": "01258",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00914",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00023",
+          "weight": 0.07
+        },
+        {
+          "symbol": "06693",
+          "weight": 0.07
+        },
+        {
+          "symbol": "01044",
+          "weight": 0.07
+        },
+        {
+          "symbol": "00763",
+          "weight": 0.07
+        },
+        {
+          "symbol": "02525",
+          "weight": 0.06
+        },
+        {
+          "symbol": "01193",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00384",
+          "weight": 0.06
+        },
+        {
+          "symbol": "03898",
+          "weight": 0.06
+        },
+        {
+          "symbol": "01797",
+          "weight": 0.06
+        },
+        {
+          "symbol": "06969",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00916",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00013",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00867",
+          "weight": 0.06
+        },
+        {
+          "symbol": "01800",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00136",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00177",
+          "weight": 0.06
+        },
+        {
+          "symbol": "02577",
+          "weight": 0.06
+        },
+        {
+          "symbol": "02333",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00868",
+          "weight": 0.06
+        },
+        {
+          "symbol": "01440",
+          "weight": 0.06
+        },
+        {
+          "symbol": "03800",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00576",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00586",
+          "weight": 0.06
+        },
+        {
+          "symbol": "00101",
+          "weight": 0.06
+        },
+        {
+          "symbol": "02883",
+          "weight": 0.06
+        },
+        {
+          "symbol": "09995",
+          "weight": 0.06
+        },
+        {
+          "symbol": "01357",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02400",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00390",
+          "weight": 0.05
+        },
+        {
+          "symbol": "03759",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00780",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02225",
+          "weight": 0.05
+        },
+        {
+          "symbol": "01908",
+          "weight": 0.05
+        },
+        {
+          "symbol": "01585",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02510",
+          "weight": 0.05
+        },
+        {
+          "symbol": "03330",
+          "weight": 0.05
+        },
+        {
+          "symbol": "06818",
+          "weight": 0.05
+        },
+        {
+          "symbol": "01882",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00220",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00659",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02475",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00151",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02096",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02282",
+          "weight": 0.05
+        },
+        {
+          "symbol": "02343",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00656",
+          "weight": 0.05
+        },
+        {
+          "symbol": "01876",
+          "weight": 0.05
+        },
+        {
+          "symbol": "06060",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00772",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00960",
+          "weight": 0.05
+        },
+        {
+          "symbol": "03896",
+          "weight": 0.05
+        },
+        {
+          "symbol": "00551",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00683",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02367",
+          "weight": 0.04
+        },
+        {
+          "symbol": "03323",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00142",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02386",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00631",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02380",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02513",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00303",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00968",
+          "weight": 0.04
+        },
+        {
+          "symbol": "06855",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01579",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00014",
+          "weight": 0.04
+        },
+        {
+          "symbol": "09896",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01066",
+          "weight": 0.04
+        },
+        {
+          "symbol": "06098",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02696",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00552",
+          "weight": 0.04
+        },
+        {
+          "symbol": "06963",
+          "weight": 0.04
+        },
+        {
+          "symbol": "03396",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02476",
+          "weight": 0.04
+        },
+        {
+          "symbol": "00696",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01772",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01860",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01788",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01157",
+          "weight": 0.04
+        },
+        {
+          "symbol": "03320",
+          "weight": 0.04
+        },
+        {
+          "symbol": "06936",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02357",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02272",
+          "weight": 0.04
+        },
+        {
+          "symbol": "06066",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01729",
+          "weight": 0.04
+        },
+        {
+          "symbol": "03933",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01199",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01359",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01186",
+          "weight": 0.04
+        },
+        {
+          "symbol": "01681",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02097",
+          "weight": 0.04
+        },
+        {
+          "symbol": "02196",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01318",
+          "weight": 0.03
+        },
+        {
+          "symbol": "09899",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02039",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00371",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00392",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02142",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01836",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02276",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00991",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02799",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00354",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06682",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01071",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00753",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02689",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01276",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00639",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06809",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01415",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00921",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01133",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00340",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00598",
+          "weight": 0.03
+        },
+        {
+          "symbol": "09858",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02869",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06655",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06031",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02726",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00697",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02050",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00467",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01302",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02602",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06198",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02714",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01768",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01385",
+          "weight": 0.03
+        },
+        {
+          "symbol": "03900",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00800",
+          "weight": 0.03
+        },
+        {
+          "symbol": "03899",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02727",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01164",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02616",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00995",
+          "weight": 0.03
+        },
+        {
+          "symbol": "06099",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01952",
+          "weight": 0.03
+        },
+        {
+          "symbol": "03931",
+          "weight": 0.03
+        },
+        {
+          "symbol": "09606",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00512",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01316",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01951",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01072",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00152",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01866",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02607",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00363",
+          "weight": 0.03
+        },
+        {
+          "symbol": "02026",
+          "weight": 0.03
+        },
+        {
+          "symbol": "01128",
+          "weight": 0.03
+        },
+        {
+          "symbol": "00817",
+          "weight": 0.03
+        },
+        {
+          "symbol": "09911",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02356",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01918",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03339",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06666",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02698",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02498",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00670",
+          "weight": 0.02
+        },
+        {
+          "symbol": "09985",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02208",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01651",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03986",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03958",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03996",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06088",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01055",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01368",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01112",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06055",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00325",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00179",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01686",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01833",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06979",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06699",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01880",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00440",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03698",
+          "weight": 0.02
+        },
+        {
+          "symbol": "09690",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02232",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01783",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06049",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00546",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02556",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02666",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03393",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02245",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00123",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02186",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01060",
+          "weight": 0.02
+        },
+        {
+          "symbol": "09636",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02419",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02432",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00100",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03306",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01428",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02238",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02016",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01114",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02669",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03738",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01117",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00975",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01883",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01277",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00956",
+          "weight": 0.02
+        },
+        {
+          "symbol": "09630",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02038",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00590",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00934",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00017",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00297",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03969",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02202",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03877",
+          "weight": 0.02
+        },
+        {
+          "symbol": "09980",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03288",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01879",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02273",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01963",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02171",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02233",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01030",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00165",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00338",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02314",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01361",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06166",
+          "weight": 0.02
+        },
+        {
+          "symbol": "03866",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02460",
+          "weight": 0.02
+        },
+        {
+          "symbol": "06806",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01618",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00081",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01286",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02155",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02788",
+          "weight": 0.02
+        },
+        {
+          "symbol": "01405",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00317",
+          "weight": 0.02
+        },
+        {
+          "symbol": "02249",
+          "weight": 0.02
+        },
+        {
+          "symbol": "00506",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09973",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00826",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00666",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06069",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02586",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01513",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03858",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00336",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02507",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03296",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00460",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00990",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01999",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03757",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00570",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06078",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00107",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00564",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06613",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02648",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02877",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01877",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00038",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02285",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00525",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02866",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02533",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02007",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02637",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09696",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09637",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00811",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02315",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00874",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06658",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02128",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00376",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02005",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00855",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01789",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01052",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06680",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02157",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01313",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06110",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01688",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01811",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00880",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01304",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00667",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06951",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06127",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03347",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06082",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09976",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02610",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09699",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03661",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06821",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06808",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03677",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00751",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09607",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01377",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09903",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02145",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03696",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03277",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06185",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03868",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00819",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02013",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06178",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01610",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00668",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00119",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03633",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01828",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02580",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02723",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03228",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02676",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00636",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01907",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01033",
+          "weight": 0.01
+        },
+        {
+          "symbol": "07618",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03200",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00200",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03223",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09927",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02506",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02768",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01921",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02192",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00308",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02858",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01375",
+          "weight": 0.01
+        },
+        {
+          "symbol": "07666",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01478",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03355",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01330",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02631",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01672",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02595",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01896",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00839",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02009",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03380",
+          "weight": 0.01
+        },
+        {
+          "symbol": "03613",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01456",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00347",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00604",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06865",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00323",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06683",
+          "weight": 0.01
+        },
+        {
+          "symbol": "09890",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06872",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01191",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00901",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06636",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00501",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02526",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00699",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00856",
+          "weight": 0.01
+        },
+        {
+          "symbol": "02517",
+          "weight": 0.01
+        },
+        {
+          "symbol": "00470",
+          "weight": 0.01
+        },
+        {
+          "symbol": "06106",
+          "weight": 0.01
+        },
+        {
+          "symbol": "01675",
+          "weight": 0.01
+        }
       ]
     }
   ]

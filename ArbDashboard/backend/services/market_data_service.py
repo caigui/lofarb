@@ -749,6 +749,11 @@ class MarketDataService:
         #    实测把 513360 从 3s 拖到 20.9s。
         if re.fullmatch(r'[A-Za-z]{1,5}', symbol or ''):
             return self._http_us_hk_fallback(symbol) or _q
+        # [2026-12-22] 伦敦 .L（CRUD.L/BRNT.L，yaml 声明 TDX 但国内行情源无此标的）与
+        #   东京 .T（2644.T）：TDX/轮询链拿不到价时，走公开 HTTP 兜底（腾讯 uk / 雅虎日本）。
+        #   只对带 .L/.T 后缀的回退，不影响 A 股 6 位与港股 5 位。
+        if re.fullmatch(r'[A-Za-z0-9]{1,6}\.(?:L|T)', symbol or '', re.I):
+            return self._http_us_hk_fallback(symbol) or _q
         return _q
 
     def _ondemand_cn_quote(self, symbol: str) -> Optional[Dict[str, Any]]:

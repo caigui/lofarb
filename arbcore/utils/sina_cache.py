@@ -116,6 +116,21 @@ def get_sina_quotes(symbols, timeout=5.0) -> dict:
             _FETCH_EVENT.wait(timeout=_TTL + 2.0)
 
 
+def _parse_sina_text(text):
+    """从新浪响应正文抽 {key: 原始逗号串}；若为「URL过滤」HTML 页返回 None。"""
+    if not text:
+        return {}
+    out = {}
+    for m in re.finditer(r'var hq_str_([\w$]+)="([^"]*)"', text):
+        out[m.group(1)] = m.group(2)
+    if out:
+        return out
+    head = text[:400].lower()
+    if '<html' in head or 'url' in head:
+        return None          # 过滤页：不是"无行情"，不能写负缓存
+    return {}
+
+
 def _fetch_now(timeout):
     global _LAST_FETCH_TS
     with _LOCK:
@@ -126,24 +141,36 @@ def _fetch_now(timeout):
     _FETCH_EVENT.clear()
     _throttle()  # 全局 3 秒节流（仅此处真正打新浪）
     url = "http://hq.sinajs.cn/list=" + ",".join(batch)
-    found = set()
-    try:
-        r = _session.get(url, headers=_HEADERS, timeout=timeout)
-        r.encoding = 'gbk'
-        if r.status_code == 200:
-            for m in re.finditer(r'var hq_str_(\w+)="([^"]*)"', r.text):
-                sym, raw = m.group(1), m.group(2)
-                found.add(sym)
-                with _LOCK:
-                    _CACHE[sym] = (time.time(), raw)
-    except Exception as e:
-        logger.warning(f"[SINA-CACHE] 批量请求失败: {e}")
-    finally:
-        ts = time.time()
-        # 负缓存：本次请求但未返回（无行情）的 symbol，TTL 内不再重抓
-        with _LOCK:
+    parsed = None
+    blocked = False
+    for attempt in range(2):
+        try:
+            r = _session.get(url, headers=_HEADERS, timeout=timeout)
+            r.encoding = 'gbk'
+            if r.status_code != 200:
+                continue
+            p = _parse_sina_text(r.text or '')
+            if p is None:
+                blocked = True
+                time.sleep(0.2)
+                continue
+            parsed = p
+            blocked = False
+            break
+        except Exception as e:
+            # [2026-12-23] 新浪偶发 IncompleteRead / 超时：重试一次；两次都失败才算"取不到"
+            logger.warning(f"[SINA-CACHE] 批量请求失败(attempt {attempt + 1}): {e}")
+            time.sleep(0.2)
+    ts = time.time()
+    with _LOCK:
+        if parsed:
+            for sym, raw in parsed.items():
+                _CACHE[sym] = (ts, raw)
+        if not blocked and parsed is not None:
+            # 负缓存：本次请求但未返回（无行情）的 symbol，TTL 内不再重抓
             for s in batch:
-                if s not in found:
+                if s not in parsed:
                     _CACHE[s] = (ts, '')
-        _LAST_FETCH_TS = ts
-        _FETCH_EVENT.set()
+    # 被过滤页挡掉时把窗口时间拨回去，让下一次调用立刻重试
+    _LAST_FETCH_TS = ts - (_TTL if (blocked or parsed is None) else 0)
+    _FETCH_EVENT.set()

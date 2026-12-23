@@ -117,9 +117,29 @@ def _is_us(sym):
     return bool(re.fullmatch(r'[A-Za-z]{1,5}', sym))
 
 
+def _is_uk(sym):
+    """伦敦上市（.L）—— 腾讯 uk<代码> 支持（CRUD.L / BRNT.L 等 ETC）。"""
+    return bool(re.fullmatch(r'[A-Za-z0-9]{1,6}\.L', sym))
+
+
+def _is_jp(sym):
+    """东京上市（.T）—— 腾讯不支持，走雅虎日本报价页。"""
+    return bool(re.fullmatch(r'[A-Za-z0-9]{1,5}\.T', sym))
+
+
+def _is_us_dot(sym):
+    """美股带点 ticker（BRK.B / BF.B 等类别股）。"""
+    return bool(re.fullmatch(r'[A-Za-z]{1,5}\.[A-Za-z]', sym))
+
+
 def _sina_key(sym: str):
     if _is_hk(sym):
         return 'rt_hk' + sym
+    if _is_us_dot(sym):
+        # [2026-12-23] 新浪美股带点 ticker 的写法是把 "." 换成 "$"：gb_brk$b
+        #   （实测 gb_brk.b 返回空串、gb_brkb 返回 2019 年僵尸行，只有 gb_brk$b 是真数据）。
+        #   缺这条时 BRK.B 在夜盘永远取不到价 → 159577/513850 整只基金变 '-'。
+        return 'gb_' + sym.lower().replace('.', '$')
     if re.fullmatch(r'[A-Za-z]{1,5}', sym):
         return 'gb_' + sym.lower()
     return None
@@ -128,6 +148,8 @@ def _sina_key(sym: str):
 def _tx_key(sym: str):
     if _is_hk(sym):
         return 'hk' + sym
+    if _is_uk(sym):
+        return 'uk' + sym[:-2]      # 腾讯伦敦：ukCRUD / ukBRNT
     if re.fullmatch(r'[A-Za-z]{1,5}', sym):
         return 'us' + sym
     if re.fullmatch(r'[A-Za-z]{1,5}\.[A-Za-z]', sym):
@@ -202,6 +224,30 @@ def _parse_tx(key: str, raw: str, sym: str, night: bool):
             'prev_close': _f(p[4]) or None,
             'source': '腾讯港股',
         }
+    if _is_uk(sym):
+        # [2026-12-22] 伦敦 ETC（CRUD / BRNT）：结构与美股同（[3]最新 [9]/[19]买一卖一
+        #   [30]时间戳为伦敦当地时间）。不做美股夜盘的"当日时间戳"判定（时区不同会误杀）。
+        # [2026-12-23] 实测 [9]/[19] 对 ETC 并非真实盘口：ukCRUD [3]=16.79 [9]=12.02 [19]=17.57，
+        #   ukBRNT [3]=98.13 [9]=78.00 [19]=103.50；而 local_valuation._quote_price 优先取 bid，
+        #   会把现价错取成 12.02/78.00（约 -28%/-20%）。正常伦敦股票盘口价差 <1%
+        #   （ukLLOY 92.66/93.02 vs 92.98，ukHSBA 1201.0/1201.4），故任一侧偏离现价 >10%
+        #   即判定该 ETC 的盘口字段不可信，bid/ask 一并置 None（只保留 price）。
+        bid = _f(p[9]) if len(p) > 9 else 0.0
+        ask = _f(p[19]) if len(p) > 19 else 0.0
+        if ((bid > 0 and abs(bid / price - 1.0) > 0.10)
+                or (ask > 0 and abs(ask / price - 1.0) > 0.10)):
+            bid = 0.0
+            ask = 0.0
+        return {
+            'symbol': sym,
+            'price': price,
+            'bid': bid if bid > 0 else None,
+            'ask': ask if ask > 0 else None,
+            'bid_size': int(_f(p[10])) if (len(p) > 10 and bid > 0) else 0,
+            'ask_size': int(_f(p[20])) if (len(p) > 20 and ask > 0) else 0,
+            'prev_close': _f(p[4]) or None,
+            'source': '腾讯伦敦',
+        }
     # 美股：夜盘时段 [3] 是上一交易日收盘价（[30] 时间戳可判）→ 不可当作实时价，
     # 宁缺毋假，交给调用方走新浪 [21] 或显式无价。
     if night:
@@ -224,6 +270,55 @@ def _parse_tx(key: str, raw: str, sym: str, night: bool):
 
 
 # ── 腾讯兜底批量 ─────────────────────────────────────────────────────────
+
+def _jp_quote(sym: str, timeout=8.0):
+    """[2026-12-22] 日股东证（.T）报价：雅虎日本报价页的 Next.js RSC 载荷。
+
+    腾讯 / 新浪均不支持 2644.T；雅虎日本（finance.yahoo.co.jp）国内可达且为实时价
+    （RSC priceBoard.board.price，japanUpdateTime 为东证收盘时刻）。只抽"最新价"一个
+    字段，取不到就返回 None（不伪装）。带 15s 缓存，避免线程池反复抓同一页面。
+    """
+    now = time.time()
+    with _Q_LOCK:
+        e = _Q_CACHE.get(sym)
+        if e and now - e[0] < _Q_TTL:
+            return e[1]
+    try:
+        import json as _json
+        hdr = {'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                              'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')}
+        r = _tx_session().get('https://finance.yahoo.co.jp/quote/' + sym, headers=hdr, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        chunks = re.findall(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)', r.text)
+        if not chunks:
+            return None
+        payload = ''.join(_json.loads(c) for c in chunks if c)
+        m = re.search(r'"priceBoard":\{.*?"price":\{"value":"([\d,\.]+)"\}', payload, re.S)
+        if not m:
+            return None
+        px = float(m.group(1).replace(',', ''))
+        if px <= 0:
+            return None
+        tm = re.search(r'"japanUpdateTime":"([\d:]+)"', payload)
+        q = {
+            'symbol': sym,
+            'price': px,
+            'bid': None,
+            'ask': None,
+            'bid_size': 0,
+            'ask_size': 0,
+            'prev_close': None,
+            'source': '雅虎日本',
+            'update_time': tm.group(1) if tm else '',
+        }
+        with _Q_LOCK:
+            _Q_CACHE[sym] = (now, q)
+        return q
+    except Exception as e:
+        logger.debug(f"[USHK-JP] {sym} 雅虎日本取价失败: {e}")
+        return None
+
 
 def _tx_fetch(symbols, timeout=4.0) -> dict:
     """腾讯批量抓取（带 3s TTL 缓存）。返回 {symbol: quote}。"""
@@ -347,13 +442,19 @@ def get_us_hk_quotes(symbols, timeout=5.0) -> dict:
         except Exception as e:
             logger.debug(f"[USHK-SINA] 批量解析失败: {e}")
 
-    # 2) 腾讯兜底：新浪没给到的（含带点 ticker）全部走腾讯
+    # 2) 腾讯兜底：新浪没给到的（含带点 ticker、伦敦 .L）全部走腾讯
     rest = [s for s in norm if s not in out]
     if rest:
         try:
             out.update(_tx_fetch(rest))
         except Exception as e:
             logger.debug(f"[USHK-TX] 兜底失败: {e}")
+
+    # 2b) [2026-12-22] 日股 .T：腾讯/新浪都不支持，单独走雅虎日本报价页（逐个，量很小）
+    for s in [s for s in norm if s not in out and _is_jp(s)]:
+        q = _jp_quote(s, timeout=timeout)
+        if q:
+            out[s] = q
 
     # 3) 写入统一结果缓存（供 get_one 单查命中，避免线程池逐个 symbol 打网络）
     ts = time.time()

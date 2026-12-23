@@ -4041,6 +4041,7 @@ class DailyUpdater(BaseApp):
         self.step4_fetch_lof_market()
         self.step4_5_sync_fund_purchase_status()
         self.step5_fetch_usa_market_data()
+        self._step_local_base_prices()
         self.step5b_sync_vps_index_data()
         self.step5b2_record_hssi_daily()
         self.step5c_sync_vps_etf_nav()
@@ -4057,6 +4058,38 @@ class DailyUpdater(BaseApp):
         self.logger.info("🎉 流水线执行完毕，数据大盘一切就绪！")
         # [2026-11-22] 收尾：核心表陈旧检查（<19:00 自动跳过，见 check_data_freshness）
         self.check_data_freshness()
+
+    def _step_local_base_prices(self):
+        """[2026-12-23] 本地估值基线价兜底：补齐「本地篮子基金最新净值基准日」缺失的组件收盘价。
+
+        本地估值 compute_local_valuation 要求基准日（最新 nav>0 日）全部组件在
+        usa_etf_daily_prices 有 price>0，缺任一整只返 None。老 step5 的符号清单来自
+        symbol_master / YAML，不含 local_basket_weights 里的 CRUD.L/BRNT.L/1699.T/1671.T/BNO
+        等；权重拟合新增/替换组件后当天必然缺基准价。此处按缺口只补空（不覆盖已有正价），
+        每个缺口 symbol 只发一次 HTTP。失败只记日志，绝不影响主流水线。
+        """
+        try:
+            from arbcore.fetchers import local_base_prices as _lbp
+            conn = self.db._get_conn()
+            try:
+                rep = _lbp.sync_latest_gaps(
+                    conn,
+                    log=lambda m: self.logger.warning(f"⚠️ {m}"))
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if rep.get('symbols'):
+                self.logger.info(
+                    f"✅ [local_base_prices] 本地篮子基准价补缺: 缺口 {rep['symbols']} 个符号, "
+                    f"新增 {rep.get('inserted', 0)} 行, 补NULL {rep.get('updated', 0)} 行, "
+                    f"保留正价 {rep.get('kept', 0)} 行"
+                    + (f", 取不到: {rep.get('missing')}" if rep.get('missing') else ""))
+            else:
+                self.logger.info("✅ [local_base_prices] 本地篮子基准价无缺口")
+        except Exception as e:  # noqa: BLE001
+            self.logger.warning(f"⚠️ [local_base_prices] 基准价补缺失败（不中断流水线）: {e}")
 
     def _weekend_vps_pull_only(self):
         """[AI-2026-10-12 东哥拍板 / 2026-11-21 根修] 非交易日轻量补拉 step5+5b+5c+静态重算。
@@ -4088,6 +4121,11 @@ class DailyUpdater(BaseApp):
                 fn()
             except Exception as _e:
                 self.logger.warning(f"⚠️ [周末轻量补拉] {name} 失败（不中断）: {_e}")
+        # [2026-12-23] 周末补拉后，本地篮子基准价缺口也补一次（只补空）
+        try:
+            self._step_local_base_prices()
+        except Exception as _e:
+            self.logger.warning(f"⚠️ [周末轻量补拉] local_base_prices 失败（不中断）: {_e}")
         # [2026-11-21 根修] 静态重算：与 refresh_morning 分支同口径（ARM 自算为权威，本机不算）
         try:
             if _is_arm_runtime():
